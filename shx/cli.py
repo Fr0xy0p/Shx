@@ -37,21 +37,6 @@ from shx.core.executor import (
     list_shell_aliases,
     remove_shell_alias,
 )
-from shx.core.git import (
-    is_git_repository,
-    get_current_branch,
-    get_recent_commits,
-    get_staged_diff,
-    get_staged_stat,
-    get_working_tree_status,
-    stage_all_changes,
-    stage_files,
-    create_git_commit,
-    push_current_branch,
-    get_conflicted_files,
-    parse_conflicts_in_file,
-    apply_conflict_resolution,
-)
 from shx.llm.client import LLMClient, LLMError, FlagExplanation, CommandSuggestion
 from shx.ui.console import (
     console,
@@ -60,10 +45,6 @@ from shx.ui.console import (
     render_markdown_explanation,
     render_simulation_report,
     prompt_action,
-    render_commit_card,
-    prompt_commit_action,
-    render_conflict_card,
-    prompt_conflict_action,
 )
 
 app = typer.Typer(
@@ -725,237 +706,6 @@ def unalias_command(
         raise typer.Exit(1)
 
 
-@app.command("commit")
-def commit_command(
-    all_changes: bool = typer.Option(False, "--all", "-a", help="Stage all tracked and untracked changes before committing"),
-    push: bool = typer.Option(False, "--push", "-p", help="Push to remote after committing"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Preview proposed commit message without committing"),
-    message: Optional[str] = typer.Option(None, "--message", "-m", help="Provide a custom message hint or override"),
-):
-    """Synthesize a Conventional Commit message from staged git changes and commit."""
-    if not is_git_repository():
-        console.print("[bold red]Error: Current directory is not inside a git repository.[/bold red]")
-        raise typer.Exit(1)
-
-    # 1. Check staged changes
-    staged_diff = get_staged_diff()
-    if not staged_diff.strip():
-        status_lines = get_working_tree_status()
-        if not status_lines:
-            console.print("[dim]Working tree clean, nothing to commit.[/dim]")
-            return
-
-        if all_changes:
-            ok, msg = stage_all_changes()
-            if not ok:
-                console.print(f"[bold red]Failed to stage changes: {msg}[/bold red]")
-                raise typer.Exit(1)
-            staged_diff = get_staged_diff()
-        else:
-            console.print("[yellow]No staged changes found in git index.[/yellow]")
-            stage_choice = Prompt.ask(
-                "[bold cyan]Stage all changes now with 'git add -A'?[/bold cyan]",
-                choices=["y", "n"],
-                default="y",
-            )
-            if stage_choice.lower() == "y":
-                ok, msg = stage_all_changes()
-                if not ok:
-                    console.print(f"[bold red]Failed to stage changes: {msg}[/bold red]")
-                    raise typer.Exit(1)
-                staged_diff = get_staged_diff()
-            else:
-                console.print("[dim]Please stage files with 'git add <files>' before running 'shx commit'.[/dim]")
-                return
-
-    staged_stat = get_staged_stat()
-    branch = get_current_branch()
-    recent = get_recent_commits(5)
-
-    client = LLMClient()
-    with console.status("[bold cyan]Synthesizing Conventional Commit message from staged diff...[/bold cyan]", spinner="dots"):
-        try:
-            commit_msg = client.generate_commit_message(
-                staged_diff=staged_diff,
-                staged_stat=staged_stat,
-                recent_commits=recent,
-                branch_name=branch,
-            )
-        except LLMError as e:
-            console.print(f"[bold red]Error generating commit message: {escape(str(e))}[/bold red]")
-            raise typer.Exit(1)
-
-    if message:
-        commit_msg.title = message.strip()
-
-    render_commit_card(commit_msg)
-
-    if dry_run:
-        console.print("[dim]Dry run complete: No commit was created.[/dim]")
-        return
-
-    action = prompt_commit_action()
-    if action == "c":
-        final_msg = commit_msg.full_message()
-        ok, res_text = create_git_commit(final_msg)
-        if ok:
-            console.print(f"[bold green]✔ Committed successfully![/bold green]\n[dim]{escape(res_text)}[/dim]")
-            if push:
-                with console.status("[bold cyan]Pushing to remote...[/bold cyan]"):
-                    push_ok, push_msg = push_current_branch()
-                if push_ok:
-                    console.print("[bold green]✔ Pushed to remote successfully![/bold green]")
-                else:
-                    console.print(f"[bold red]Push failed: {escape(push_msg)}[/bold red]")
-        else:
-            console.print(f"[bold red]Git commit failed: {escape(res_text)}[/bold red]")
-            raise typer.Exit(1)
-
-    elif action == "e":
-        edited_title = Prompt.ask("[bold cyan]Commit Title[/bold cyan]", default=commit_msg.title).strip()
-        console.print("[dim]Enter bullet points (leave blank to keep current):[/dim]")
-        bullets = []
-        for default_b in commit_msg.body:
-            val = Prompt.ask("•", default=default_b).strip()
-            if val:
-                bullets.append(val)
-        commit_msg.title = edited_title
-        commit_msg.body = bullets
-
-        final_msg = commit_msg.full_message()
-        ok, res_text = create_git_commit(final_msg)
-        if ok:
-            console.print(f"[bold green]✔ Committed successfully![/bold green]\n[dim]{escape(res_text)}[/dim]")
-            if push:
-                with console.status("[bold cyan]Pushing to remote...[/bold cyan]"):
-                    push_ok, push_msg = push_current_branch()
-                if push_ok:
-                    console.print("[bold green]✔ Pushed to remote successfully![/bold green]")
-                else:
-                    console.print(f"[bold red]Push failed: {escape(push_msg)}[/bold red]")
-        else:
-            console.print(f"[bold red]Git commit failed: {escape(res_text)}[/bold red]")
-            raise typer.Exit(1)
-
-    else:
-        console.print("[yellow]Commit cancelled.[/yellow]")
-
-
-@app.command("conflict")
-def conflict_command(
-    file: Optional[Path] = typer.Argument(None, help="Specific conflicted file to inspect and resolve"),
-):
-    """Scan and resolve git merge conflict markers with semantic LLM reconciliation."""
-    if not is_git_repository():
-        console.print("[bold red]Error: Current directory is not inside a git repository.[/bold red]")
-        raise typer.Exit(1)
-
-    if file:
-        if not file.exists():
-            console.print(f"[bold red]Error: File '{file}' does not exist.[/bold red]")
-            raise typer.Exit(1)
-        conflicted_files = [file]
-    else:
-        conflicted_files = get_conflicted_files()
-
-    if not conflicted_files:
-        console.print("[bold green]✔ No merge conflicts detected in working directory![/bold green]")
-        return
-
-    client = LLMClient()
-    total_files = len(conflicted_files)
-    console.print(f"[bold yellow]Found {total_files} file(s) with merge conflicts.[/bold yellow]")
-
-    for f_idx, cf in enumerate(conflicted_files, 1):
-        conflicts = parse_conflicts_in_file(cf)
-        if not conflicts:
-            continue
-
-        try:
-            rel_path = cf.relative_to(Path.cwd())
-        except Exception:
-            rel_path = cf.name
-
-        total_conflicts = len(conflicts)
-        console.print(f"\n[bold cyan]Processing [{f_idx}/{total_files}]: {rel_path} ({total_conflicts} conflict(s))[/bold cyan]")
-
-        resolved_count = 0
-        for c_idx, conflict in enumerate(conflicts, 1):
-            with console.status(
-                f"[bold cyan]Analyzing merge conflict {c_idx}/{total_conflicts} in {rel_path}...[/bold cyan]",
-                spinner="dots",
-            ):
-                try:
-                    resolution = client.resolve_conflict(
-                        file_path=str(rel_path),
-                        ours_label=conflict.ours_label,
-                        ours_code=conflict.ours_code,
-                        theirs_label=conflict.theirs_label,
-                        theirs_code=conflict.theirs_code,
-                        base_code=conflict.base_code,
-                        context_before=conflict.context_before,
-                        context_after=conflict.context_after,
-                    )
-                except LLMError as e:
-                    console.print(f"[bold red]Error analyzing conflict: {escape(str(e))}[/bold red]")
-                    continue
-
-            render_conflict_card(
-                file_path=str(rel_path),
-                ours_label=conflict.ours_label,
-                ours_code=conflict.ours_code,
-                theirs_label=conflict.theirs_label,
-                theirs_code=conflict.theirs_code,
-                resolution=resolution,
-                index=c_idx,
-                total=total_conflicts,
-                start_line=conflict.start_line,
-                end_line=conflict.end_line,
-            )
-
-            action = prompt_conflict_action()
-            if action == "a":
-                ok = apply_conflict_resolution(cf, conflict, resolution.resolution_code)
-                if ok:
-                    console.print(f"[bold green]✔ Applied resolution to conflict {c_idx}/{total_conflicts}![/bold green]")
-                    resolved_count += 1
-                else:
-                    console.print("[bold red]Failed to apply resolution to file.[/bold red]")
-
-            elif action == "e":
-                edited_code = Prompt.ask("[bold cyan]Enter replacement code[/bold cyan]", default=resolution.resolution_code.strip())
-                ok = apply_conflict_resolution(cf, conflict, edited_code)
-                if ok:
-                    console.print(f"[bold green]✔ Applied custom resolution to conflict {c_idx}/{total_conflicts}![/bold green]")
-                    resolved_count += 1
-                else:
-                    console.print("[bold red]Failed to apply custom resolution to file.[/bold red]")
-
-            elif action == "s":
-                console.print("[dim]Skipped conflict.[/dim]")
-                continue
-            else:
-                console.print("[yellow]Aborted conflict resolution.[/yellow]")
-                return
-
-        # If all conflicts in this file were resolved
-        remaining = parse_conflicts_in_file(cf)
-        if not remaining:
-            console.print(f"\n[bold green]✔ All conflicts in '{rel_path}' successfully resolved![/bold green]")
-            stage_choice = Prompt.ask(
-                f"[bold cyan]Stage '{rel_path}' with 'git add'?[/bold cyan]",
-                choices=["y", "n"],
-                default="y",
-            )
-            if stage_choice.lower() == "y":
-                ok, msg = stage_files([str(cf)])
-                if ok:
-                    console.print(f"[bold green]✔ Staged '{rel_path}'[/bold green]")
-                else:
-                    console.print(f"[yellow]Could not stage file: {msg}[/yellow]")
-
-
-
 @app.command("explain", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
 def explain_command(
     target: Optional[List[str]] = typer.Argument(None, help="Shell command to explain (or leave blank with --last)"),
@@ -1202,8 +952,6 @@ def main():
         "alias",
         "aliases",
         "unalias",
-        "commit",
-        "conflict",
         "--help",
         "-h",
         "--version",

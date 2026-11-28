@@ -48,10 +48,6 @@
    - High-speed offline knowledge base for notoriously cryptic Unix utilities: `tar`, `find`, `rsync`, `chmod`, `curl`, `awk`, `sed`, `grep`, `xargs`, `lsof`, `ps`.
    - AI-powered deep explainer for complex shell pipelines and terminal error messages.
 
-9. **Smart Git Supercharger (`shx commit` & `shx conflict`)**:
-   - **`shx commit`**: Synthesizes clean Conventional Commit messages (`feat(scope): ...`) with explanatory bullet points from `git diff --staged`.
-   - **`shx conflict`**: Scans unresolved merge conflicts, explains what each branch intended, and synthesizes clean, harmonized resolution code without conflict markers.
-
 9. **Seamless Shell Integration**:
    - One-click setup (`shx setup` or `eval "$(shx init zsh)"`).
    - Enables seamless child-to-parent directory navigation (`cd`) and environment changes (`export`).
@@ -373,68 +369,7 @@ shx explain --last
 shx explain -e "Segmentation fault (core dumped)"
 ```
 
-### 9. Smart Git Supercharger (`shx commit` & `shx conflict`)
-
-#### A. Semantic Conventional Commits (`shx commit`)
-Inspects staged git changes, recent repository commit conventions, and synthesizes a clean Conventional Commit message:
-
-```bash
-# Stage changes and generate commit message:
-shx commit -a
-
-# Or preview message without committing:
-shx commit --dry-run
-
-# Commit and automatically push to remote:
-shx commit -a -p
-```
-
-```text
-╭─── Proposed Commit Message ──────────────────────────────────────────╮
-│ feat(cache): add sqlite wal mode and semantic token recall           │
-│                                                                      │
-│ • Enables WAL pragma for concurrent reads without db locking         │
-│ • Adds token-based Jaccard similarity fallback                       │
-╰──────────────────────────────────────────────────────────────────────╯
-
-[C]ommit | [E]dit | [A]bort (default: Commit): c
-✔ Committed successfully!
-```
-
-#### B. Git Merge Conflict Resolver (`shx conflict`)
-Scans all files in the repository for merge conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`), explains the intent of both branches, and proposes clean, reconciliatory code:
-
-```bash
-# Scan and resolve all conflicted files in the repository:
-shx conflict
-
-# Or resolve a specific conflicted file:
-shx conflict src/app.py
-```
-
-```text
-Merge Conflict 1/1: src/app.py (lines 12-20)
-
-╭── Current (HEAD) ──────────────────╮ ╭── Incoming (feature-port) ────────╮
-│ Intent: Configured default port    │ │ Intent: Updated port for staging   │
-│                                    │ │                                    │
-│ return 'running on port 8080'      │ │ return 'running on port 9090'      │
-╰────────────────────────────────────╯ ╰────────────────────────────────────╯
-
-╭─── Proposed Resolution ──────────────────────────────────────────────╮
-│ Reconciliation: Use environment variable with fallback               │
-│                                                                      │
-│ return f'running on port {os.getenv("PORT", 9090)}'                  │
-╰──────────────────────────────────────────────────────────────────────╯
-
-[A]pply resolution | [E]dit resolution | [S]kip | [Ab]ort (default: Apply): a
-✔ Applied resolution to conflict 1/1!
-✔ All conflicts in 'src/app.py' successfully resolved!
-Stage 'src/app.py' with 'git add'? [Y/n]: y
-✔ Staged 'src/app.py'
-```
-
-### 10. System & Environment Info
+### 9. System & Environment Info
 Inspect detected OS, architecture, active shell, working directory, and git context:
 ```bash
 shx info

@@ -166,43 +166,6 @@ def test_llm_fix_method():
     assert called_kwargs.get("max_tokens") == 250
 
 
-def test_parse_commit_json():
-    client = LLMClient()
-    raw = """```json
-{
-  "title": "feat(auth): add oauth2 token rotation",
-  "body": [
-    "Rotate tokens every 15 minutes",
-    "Persist refresh token in secure storage"
-  ]
-}
-```"""
-    msg = client._parse_commit_json(raw)
-    assert msg.title == "feat(auth): add oauth2 token rotation"
-    assert len(msg.body) == 2
-    full = msg.full_message()
-    assert "feat(auth): add oauth2 token rotation" in full
-    assert "- Rotate tokens every 15 minutes" in full
-
-
-def test_parse_conflict_json():
-    client = LLMClient()
-    raw = """```json
-{
-  "explanation_ours": "Updated timeout to 10s",
-  "explanation_theirs": "Updated timeout to 30s",
-  "resolution_code": "TIMEOUT = 20\\n",
-  "reasoning": "Selected balanced intermediate timeout"
-}
-```"""
-    res = client._parse_conflict_json(raw)
-    assert res.explanation_ours == "Updated timeout to 10s"
-    assert res.explanation_theirs == "Updated timeout to 30s"
-    assert res.resolution_code == "TIMEOUT = 20\n"
-    assert "balanced" in res.reasoning
-
-
-
 def test_build_fix_prompt_truncation():
     ctx = {
         "os": "Darwin",
