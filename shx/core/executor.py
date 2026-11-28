@@ -197,20 +197,28 @@ def get_last_error_context() -> Tuple[Optional[str], Optional[str], Optional[int
     return None, None, None
 
 
-def execute_command_interactive(command: str) -> int:
+def execute_command_interactive(
+    command: str,
+    extra_env: Optional[Dict[str, str]] = None,
+    log_cmd_override: Optional[str] = None,
+) -> int:
     """Execute shell command with full interactive terminal passthrough, handling Ctrl+C cleanly."""
     shell = os.environ.get("SHELL", "/bin/zsh" if platform.system() == "Darwin" else "/bin/bash")
+    run_env = os.environ.copy()
+    if extra_env:
+        run_env.update(extra_env)
+    cmd_to_log = log_cmd_override or command
     try:
-        proc = subprocess.run([shell, "-c", command])
+        proc = subprocess.run([shell, "-c", command], env=run_env)
         exit_code = proc.returncode
-        log_command_history(command, exit_code=exit_code)
+        log_command_history(cmd_to_log, exit_code=exit_code)
         return exit_code
     except KeyboardInterrupt:
-        log_command_history(command, exit_code=130, output_snippet="KeyboardInterrupt (SIGINT)")
+        log_command_history(cmd_to_log, exit_code=130, output_snippet="KeyboardInterrupt (SIGINT)")
         return 130
     except Exception as e:
         print(f"\nExecution error: {e}", file=sys.stderr)
-        log_command_history(command, exit_code=1, output_snippet=str(e))
+        log_command_history(cmd_to_log, exit_code=1, output_snippet=str(e))
         return 1
 
 

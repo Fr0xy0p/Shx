@@ -365,5 +365,56 @@ def test_cli_aliases_and_unalias_commands(tmp_path, monkeypatch):
     assert "No shx aliases found" in res_after.stdout
 
 
+def test_cli_secret_mask_execution(tmp_path, monkeypatch):
+    from shx.llm.client import CommandSuggestion
+
+    hist_file = tmp_path / "history.log"
+    cmd_file = tmp_path / "handoff.cmd"
+    monkeypatch.setenv("SHX_HISTORY_FILE", str(hist_file))
+    monkeypatch.setenv("SHX_CMD_FILE", str(cmd_file))
+
+    fake_token = "sk-proj-" + "1234567890abcdef1234567890"
+
+    def fake_translate(*args, **kwargs):
+        return CommandSuggestion(
+            command=f"curl https://api.openai.com -H 'Authorization: Bearer {fake_token}'",
+            summary="Call OpenAI API",
+            flags_breakdown=[],
+        )
+
+    monkeypatch.setattr(LLMClient, "translate", fake_translate)
+
+    # User inputs 'e' (execute) -> secret alert triggers -> user presses 'm' (mask)
+    res = runner.invoke(app, ["run", "call openai api"], input="e\nm\n")
+    assert res.exit_code == 0
+    assert "High-Entropy Credential Detected" in res.stdout
+    assert "Credential(s) masked into environment variables" in res.stdout
+
+    # Verify history does NOT contain raw secret
+    hist_text = hist_file.read_text(encoding="utf-8")
+    assert fake_token not in hist_text
+    assert "$SHX_SECRET_1" in hist_text
+
+
+def test_cli_secret_block_execution(tmp_path, monkeypatch):
+    from shx.llm.client import CommandSuggestion
+
+    def fake_translate(*args, **kwargs):
+        return CommandSuggestion(
+            command="aws s3 sync s3://mybucket . --access-key AKIAIOSFODNN7EXAMPLE",
+            summary="Sync S3 bucket",
+            flags_breakdown=[],
+        )
+
+    monkeypatch.setattr(LLMClient, "translate", fake_translate)
+
+    # User inputs 'e' (execute) -> secret alert triggers -> user presses 'b' (block) -> 'a' (abort)
+    res = runner.invoke(app, ["run", "sync s3"], input="e\nb\na\n")
+    assert res.exit_code == 0
+    assert "High-Entropy Credential Detected" in res.stdout
+    assert "Execution cancelled (secret detected)" in res.stdout
+
+
+
 
 

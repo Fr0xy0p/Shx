@@ -130,7 +130,25 @@ class SafetyGuardrail:
                 )
             )
 
-        # 3. Analyze each command invocation in AST
+        # 3. Dangerous: Exposed Secrets & High-Entropy Credentials
+        try:
+            from shx.core.safety.secrets import detect_secrets
+
+            detected_secrets = detect_secrets(clean_cmd)
+            for s in detected_secrets:
+                violations.append(
+                    SafetyRuleViolation(
+                        rule_id="EXPOSED_CREDENTIAL",
+                        message=f"High-entropy secret or API key ({s.secret_type}) detected in command arguments.",
+                        severity=RiskLevel.DANGEROUS,
+                        command_token=s.masked_display,
+                        rationale="Pasting credentials into terminal commands permanently exposes them in shell history.",
+                    )
+                )
+        except Exception:
+            pass
+
+        # 4. Analyze each command invocation in AST
         seen_sudo = False
 
         for invocation in ast_result.commands:

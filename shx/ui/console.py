@@ -229,3 +229,43 @@ def prompt_action(report: RiskReport) -> str:
         return user_input
 
     return user_input
+
+
+def render_secret_alert(secrets: List) -> None:
+    """Render high-visibility warning card when credentials or high-entropy secrets are detected."""
+    console.print()
+    grid = Table.grid(expand=True)
+    grid.add_column(style="bold yellow", width=28)
+    grid.add_column(style="cyan")
+
+    for s in secrets:
+        grid.add_row(f"• {s.secret_type}:", s.masked_display)
+
+    panel = Panel(
+        grid,
+        title="[bold red]🚨 High-Entropy Credential Detected in Command[/bold red]",
+        border_style="red",
+        expand=True,
+    )
+    console.print(panel)
+    console.print()
+
+
+def prompt_secret_action() -> str:
+    """Prompt user for secret handling: Mask into env var, Block, or Ignore."""
+    prompt_text = "[bold][M]ask into env var & run | [B]lock execution | [I]gnore & run[/bold] (default: Mask): "
+    allowed = {"m", "mask", "b", "block", "i", "ignore", ""}
+    try:
+        user_input = console.input(prompt_text).strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        console.print("\n[dim]Aborted.[/dim]")
+        return "b"
+
+    if not user_input or user_input in ("m", "mask"):
+        return "m"
+    if user_input in ("i", "ignore"):
+        return "i"
+    if user_input in allowed:
+        return "b"
+    return user_input
+

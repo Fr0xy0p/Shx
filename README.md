@@ -39,7 +39,13 @@
    - Blocks **Critical** threats (e.g., `rm -rf /`, `rm -rf /*`, `:(){ :|:& };:`, raw disk writes like `dd of=/dev/sda`, `chmod -R 777 /var`).
    - Warns on **Dangerous** patterns (e.g., `curl ... | bash`, `git reset --hard`, `sudo`, `kill -9`).
 
-7. **Auto-Repair Failed Commands (`shx fix` / `shx !`)**:
+7. **Secret & Credential Leak Interceptor 🛡️**:
+   - Zero-trust AST interceptor before any command execution, clipboard copy, or history logging.
+   - Scans for API keys (OpenAI, Anthropic, Gemini, AWS, GitHub, Stripe, Slack, Discord, private keys) and high-entropy tokens.
+   - Prompts with `[M]ask into env var & run | [B]lock execution | [I]gnore & run`.
+   - Automatically masks credentials into ephemeral environment variables (`$SHX_SECRET_1`) so raw secrets **never** touch `~/.zsh_history`, `~/.bash_history`, or `shx` history.
+
+8. **Auto-Repair Failed Commands (`shx fix` / `shx !`)**:
    - Instantly diagnoses terminal failures (git conflicts, permission issues, port conflicts, syntax errors).
    - Shell hook auto-captures the last failed command, exit code, and terminal error context.
    - Synthesizes and pre-validates the exact fix before interactive execution.
@@ -352,11 +358,29 @@ shx check "dd if=/dev/urandom of=/dev/sda"
 shx check "curl -sSL https://get.docker.com | bash"
 shx check "git reset --hard HEAD~1"
 
+# Exposed secret detection (warns)
+shx check "curl -H 'Authorization: Bearer sk-ant-api03-abcdef12345678901234567890' https://api.anthropic.com"
+
 # Safe read-only check
 shx check "ls -lh /var/log"
 ```
 
-### 8. Explain Cryptic Flags & Commands
+### 8. Secret & Credential Leak Interceptor 🛡️
+Whenever an executed command, clipboard copy, or alias contains an API key or high-entropy credential, `shx` halts execution:
+
+```text
+╭─── 🚨 High-Entropy Credential Detected in Command ────────────────────╮
+│ • Anthropic API Key: sk-ant...***...cdef                              │
+╰──────────────────────────────────────────────────────────────────────╯
+
+[M]ask into env var & run | [B]lock execution | [I]gnore & run (default: Mask): m
+✔ Credential(s) masked into environment variables: SHX_SECRET_1
+```
+- **`[M]ask`**: Injects an ephemeral environment variable (`$SHX_SECRET_1`) so your command runs cleanly while your shell history (`~/.zsh_history` / `~/.bash_history`) and `shx` logs receive only the sanitized command.
+- **`[B]lock`**: Cancels execution immediately. Nothing runs and nothing is saved.
+- **`[I]gnore`**: Runs the command as-is.
+
+### 9. Explain Cryptic Flags & Commands
 ```bash
 # Explain flags (tar, rsync, find, etc.)
 shx explain "tar -xzvf archive.tar.gz -C /opt"
@@ -369,7 +393,7 @@ shx explain --last
 shx explain -e "Segmentation fault (core dumped)"
 ```
 
-### 9. System & Environment Info
+### 10. System & Environment Info
 Inspect detected OS, architecture, active shell, working directory, and git context:
 ```bash
 shx info

@@ -2,9 +2,10 @@
 
 import os
 import platform
+import shlex
 import sys
 from pathlib import Path
-from typing import Optional, List
+from typing import Optional, List, Dict
 import typer
 from rich.prompt import Prompt
 from rich.table import Table
@@ -20,6 +21,7 @@ from shx.core.config import (
 from shx.core.context import get_system_context
 from shx.core.safety.guardrail import SafetyGuardrail
 from shx.core.safety.rules import RiskLevel
+from shx.core.safety.secrets import detect_secrets, mask_secrets
 from shx.core.explainer import explain_local_command
 from shx.core.simulator import simulate_command
 from shx.core.cache import cache
@@ -45,6 +47,8 @@ from shx.ui.console import (
     render_markdown_explanation,
     render_simulation_report,
     prompt_action,
+    render_secret_alert,
+    prompt_secret_action,
 )
 
 app = typer.Typer(
@@ -55,6 +59,66 @@ app = typer.Typer(
 )
 
 guardrail = SafetyGuardrail()
+
+
+def _handle_execution_with_secret_check(cmd: str, label: str = "Running") -> None:
+    """Check for credentials/secrets, prompt for masking/blocking if detected, and execute/handoff."""
+    secrets = detect_secrets(cmd)
+    extra_env: Dict[str, str] = {}
+    cmd_to_run = cmd
+    cmd_to_log = cmd
+
+    if secrets:
+        render_secret_alert(secrets)
+        sec_action = prompt_secret_action()
+        if sec_action == "b":
+            console.print("[yellow]Execution cancelled (secret detected).[/yellow]")
+            return
+        elif sec_action == "m":
+            cmd_to_run, extra_env = mask_secrets(cmd, secrets)
+            cmd_to_log = cmd_to_run
+            console.print(
+                f"[bold green]✔ Credential(s) masked into environment variables:[/bold green] [dim]{', '.join(extra_env.keys())}[/dim]\n"
+            )
+
+    cmd_file = os.environ.get("SHX_CMD_FILE")
+    if cmd_file:
+        try:
+            if extra_env:
+                env_prefixes = " ".join(f"{k}={shlex.quote(v)}" for k, v in extra_env.items())
+                full_handoff = f"{env_prefixes} {cmd_to_run}"
+            else:
+                full_handoff = cmd_to_run
+            Path(cmd_file).write_text(full_handoff, encoding="utf-8")
+            console.print(f"\n[dim]{label}:[/dim] [cyan]{escape(cmd_to_log)}[/cyan]\n")
+            log_command_history(cmd_to_log, exit_code=0)
+            sys.exit(0)
+        except Exception as e:
+            console.print(f"[yellow]Warning: Could not hand off command to shell: {escape(str(e))}[/yellow]")
+
+    if is_shell_state_command(cmd_to_run):
+        copy_to_clipboard(cmd_to_run)
+        log_command_history(cmd_to_log, exit_code=0)
+        console.print(f"\n[dim]{label}:[/dim] [cyan]{escape(cmd_to_log)}[/cyan]\n")
+        console.print(
+            "[bold yellow]⚠ Shell Navigation Notice:[/bold yellow] "
+            "In Unix/macOS, an external process cannot directly change your parent terminal's working directory.\n"
+        )
+        console.print(
+            "[bold green]✔ Command copied to clipboard![/bold green] "
+            "Press [bold]Cmd+V[/bold] (or [bold]Ctrl+Shift+V[/bold]) and [bold]Enter[/bold] to navigate right now.\n"
+        )
+        console.print(
+            "[bold cyan]To enable automatic directory navigation for future commands:[/bold cyan]\n"
+            "  Run: [bold green]shx init --install[/bold green]\n"
+            "  (or add [italic]'eval \"$(shx init zsh)\"'[/italic] to your ~/.zshrc)\n"
+        )
+        sys.exit(0)
+
+    console.print(f"\n[dim]{label}:[/dim] [cyan]{escape(cmd_to_log)}[/cyan]\n")
+    exit_code = execute_command_interactive(cmd_to_run, extra_env=extra_env, log_cmd_override=cmd_to_log)
+    sys.exit(exit_code)
+
 
 
 def version_callback(value: bool):
@@ -145,28 +209,7 @@ def _handle_run_query(query: str):
     # If require_confirmation is False and command is SAFE, execute without prompt
     if not config.require_confirmation and report.level == RiskLevel.SAFE and not report.is_blocked:
         console.print(f"\n[dim]Auto-executing (require_confirmation=False):[/dim] [cyan]{escape(cmd)}[/cyan]\n")
-        cmd_file = os.environ.get("SHX_CMD_FILE")
-        if cmd_file:
-            try:
-                Path(cmd_file).write_text(cmd, encoding="utf-8")
-                log_command_history(cmd, exit_code=0)
-                sys.exit(0)
-            except Exception:
-                pass
-
-        if is_shell_state_command(cmd):
-            copy_to_clipboard(cmd)
-            log_command_history(cmd, exit_code=0)
-            console.print(
-                "[bold yellow]⚠ Shell Navigation Notice:[/bold yellow] "
-                "In Unix/macOS, a child process cannot directly change your parent terminal's working directory.\n"
-            )
-            console.print("[bold green]✔ Command copied to clipboard![/bold green] Press [bold]Cmd+V[/bold] and [bold]Enter[/bold] to run.\n")
-            console.print("Run [bold green]shx init --install[/bold green] to enable automatic navigation.\n")
-            sys.exit(0)
-
-        exit_code = execute_command_interactive(cmd)
-        sys.exit(exit_code)
+        _handle_execution_with_secret_check(cmd, label="Auto-executing")
 
     # Interactive action loop
     while True:
@@ -186,40 +229,7 @@ def _handle_run_query(query: str):
                     console.print("[yellow]Execution cancelled.[/yellow]")
                     continue
 
-            # Check if shell wrapper is active via handoff file
-            cmd_file = os.environ.get("SHX_CMD_FILE")
-            if cmd_file:
-                try:
-                    Path(cmd_file).write_text(cmd, encoding="utf-8")
-                    console.print(f"\n[dim]Running:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
-                    log_command_history(cmd, exit_code=0)
-                    sys.exit(0)
-                except Exception as e:
-                    console.print(f"[yellow]Warning: Could not hand off command to shell: {escape(str(e))}[/yellow]")
-
-            # If standalone and command alters shell state (e.g. cd, source, export)
-            if is_shell_state_command(cmd):
-                copy_to_clipboard(cmd)
-                log_command_history(cmd, exit_code=0)
-                console.print(f"\n[dim]Running:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
-                console.print(
-                    "[bold yellow]⚠ Shell Navigation Notice:[/bold yellow] "
-                    "In Unix/macOS, an external process cannot directly change your parent terminal's working directory.\n"
-                )
-                console.print(
-                    "[bold green]✔ Command copied to clipboard![/bold green] "
-                    "Press [bold]Cmd+V[/bold] (or [bold]Ctrl+Shift+V[/bold]) and [bold]Enter[/bold] to navigate right now.\n"
-                )
-                console.print(
-                    "[bold cyan]To enable automatic directory navigation for future commands:[/bold cyan]\n"
-                    "  Run: [bold green]shx init --install[/bold green]\n"
-                    "  (or add [italic]'eval \"$(shx init zsh)\"'[/italic] to your ~/.zshrc)\n"
-                )
-                sys.exit(0)
-
-            console.print(f"\n[dim]Running:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
-            exit_code = execute_command_interactive(cmd)
-            sys.exit(exit_code)
+            _handle_execution_with_secret_check(cmd, label="Running")
 
         elif action in ("s", "simulate", "sim"):
             sim_report = simulate_command(cmd)
@@ -230,7 +240,18 @@ def _handle_run_query(query: str):
             if not alias_name:
                 console.print("[yellow]Alias creation cancelled (empty name).[/yellow]")
                 continue
-            success, msg, rc_path = add_shell_alias(alias_name, cmd)
+            secrets = detect_secrets(cmd)
+            alias_cmd = cmd
+            if secrets:
+                render_secret_alert(secrets)
+                sec_choice = Prompt.ask(
+                    "[bold yellow]Secret detected! Mask secret into environment variable before saving alias?[/bold yellow]",
+                    choices=["y", "n"],
+                    default="y",
+                )
+                if sec_choice.lower() == "y":
+                    alias_cmd, _ = mask_secrets(cmd, secrets)
+            success, msg, rc_path = add_shell_alias(alias_name, alias_cmd)
             if success:
                 console.print(f"\n[bold green]✔ {msg}[/bold green]")
                 console.print(
@@ -242,7 +263,13 @@ def _handle_run_query(query: str):
                 console.print(f"[bold red]Error: {msg}[/bold red]\n")
 
         elif action in ("c", "copy"):
-            success = copy_to_clipboard(cmd)
+            secrets = detect_secrets(cmd)
+            copy_cmd = cmd
+            if secrets:
+                masked_cmd, _ = mask_secrets(cmd, secrets)
+                copy_cmd = masked_cmd
+                console.print("[bold yellow]🛡️ Notice: Secret was masked to prevent credential leak.[/bold yellow]")
+            success = copy_to_clipboard(copy_cmd)
             if success:
                 console.print("[bold green]✔ Copied command to system clipboard![/bold green]")
             else:
@@ -416,33 +443,7 @@ def _handle_fix(
                     console.print("[yellow]Execution cancelled.[/yellow]")
                     continue
 
-            cmd_file = os.environ.get("SHX_CMD_FILE")
-            if cmd_file:
-                try:
-                    Path(cmd_file).write_text(cmd, encoding="utf-8")
-                    console.print(f"\n[dim]Running fix:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
-                    log_command_history(cmd, exit_code=0)
-                    sys.exit(0)
-                except Exception as e:
-                    console.print(f"[yellow]Warning: Could not hand off command to shell: {escape(str(e))}[/yellow]")
-
-            if is_shell_state_command(cmd):
-                copy_to_clipboard(cmd)
-                log_command_history(cmd, exit_code=0)
-                console.print(f"\n[dim]Running fix:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
-                console.print(
-                    "[bold yellow]⚠ Shell Navigation Notice:[/bold yellow] "
-                    "In Unix/macOS, an external process cannot directly change your parent terminal's working directory.\n"
-                )
-                console.print(
-                    "[bold green]✔ Command copied to clipboard![/bold green] "
-                    "Press [bold]Cmd+V[/bold] (or [bold]Ctrl+Shift+V[/bold]) and [bold]Enter[/bold] to navigate right now.\n"
-                )
-                sys.exit(0)
-
-            console.print(f"\n[dim]Running fix:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
-            res_code = execute_command_interactive(cmd)
-            sys.exit(res_code)
+            _handle_execution_with_secret_check(cmd, label="Running fix")
 
         elif action in ("s", "simulate", "sim"):
             sim_report = simulate_command(cmd)
@@ -453,7 +454,18 @@ def _handle_fix(
             if not alias_name:
                 console.print("[yellow]Alias creation cancelled (empty name).[/yellow]")
                 continue
-            success, msg, rc_path = add_shell_alias(alias_name, cmd)
+            secrets = detect_secrets(cmd)
+            alias_cmd = cmd
+            if secrets:
+                render_secret_alert(secrets)
+                sec_choice = Prompt.ask(
+                    "[bold yellow]Secret detected! Mask secret into environment variable before saving alias?[/bold yellow]",
+                    choices=["y", "n"],
+                    default="y",
+                )
+                if sec_choice.lower() == "y":
+                    alias_cmd, _ = mask_secrets(cmd, secrets)
+            success, msg, rc_path = add_shell_alias(alias_name, alias_cmd)
             if success:
                 console.print(f"\n[bold green]✔ {msg}[/bold green]")
                 console.print(
@@ -465,7 +477,13 @@ def _handle_fix(
                 console.print(f"[bold red]Error: {msg}[/bold red]\n")
 
         elif action in ("c", "copy"):
-            success = copy_to_clipboard(cmd)
+            secrets = detect_secrets(cmd)
+            copy_cmd = cmd
+            if secrets:
+                masked_cmd, _ = mask_secrets(cmd, secrets)
+                copy_cmd = masked_cmd
+                console.print("[bold yellow]🛡️ Notice: Secret was masked to prevent credential leak.[/bold yellow]")
+            success = copy_to_clipboard(copy_cmd)
             if success:
                 console.print("[bold green]✔ Copied fix command to system clipboard![/bold green]")
             else:

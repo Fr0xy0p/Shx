@@ -216,3 +216,13 @@ def test_additional_destructive_commands():
 
     assert not guard.evaluate("find . -name '*.py'").violations
     assert not guard.evaluate("kill 123").violations
+
+
+def test_exposed_credential_rule():
+    guard = SafetyGuardrail()
+    token = "sk-ant-" + "api03-abcdef12345678901234567890"
+    cmd = f"curl -H 'Authorization: Bearer {token}' https://api.anthropic.com"
+    report = guard.evaluate(cmd)
+    assert report.level == RiskLevel.DANGEROUS
+    assert any(v.rule_id == "EXPOSED_CREDENTIAL" for v in report.violations)
+
