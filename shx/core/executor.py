@@ -278,28 +278,6 @@ autoload -Uz add-zsh-hook 2>/dev/null
 add-zsh-hook preexec _shx_preexec 2>/dev/null
 add-zsh-hook precmd _shx_precmd 2>/dev/null
 
-# Inline hotkey expansion (Ctrl+X / Ctrl+Space)
-_shx_inline_expand() {
-    local query="$BUFFER"
-    if [[ -z "${query// }" ]]; then
-        return
-    fi
-    local replacement
-    replacement="$(command shx expand "$query" 2>/dev/null)"
-    if [[ -n "$replacement" ]]; then
-        BUFFER="$replacement"
-        CURSOR=${#BUFFER}
-    fi
-    zle reset-prompt 2>/dev/null || zle redisplay 2>/dev/null
-}
-zle -N _shx_inline_expand 2>/dev/null || true
-bindkey '^X' _shx_inline_expand 2>/dev/null || true
-bindkey '^@' _shx_inline_expand 2>/dev/null || true
-bindkey -M emacs '^X' _shx_inline_expand 2>/dev/null || true
-bindkey -M viins '^X' _shx_inline_expand 2>/dev/null || true
-bindkey -M emacs '^@' _shx_inline_expand 2>/dev/null || true
-bindkey -M viins '^@' _shx_inline_expand 2>/dev/null || true
-
 shx() {
     local tmp
     tmp="$(mktemp -t shx_cmd.XXXXXX)"
@@ -330,22 +308,6 @@ _shx_prompt_command() {
 trap 'case "$BASH_COMMAND" in shx*|*"/bin/shx"*) ;; *) export SHX_LAST_COMMAND="$BASH_COMMAND" ;; esac' DEBUG 2>/dev/null
 PROMPT_COMMAND="_shx_prompt_command; ${PROMPT_COMMAND:-}"
 
-# Inline hotkey expansion (Ctrl+X / Ctrl+Space)
-_shx_inline_expand() {
-    local query="$READLINE_LINE"
-    if [ -z "$query" ]; then
-        return
-    fi
-    local replacement
-    replacement="$(command shx expand "$query" 2>/dev/null)"
-    if [ -n "$replacement" ]; then
-        READLINE_LINE="$replacement"
-        READLINE_POINT=${#READLINE_LINE}
-    fi
-}
-bind -x '"\C-x": _shx_inline_expand' 2>/dev/null || true
-bind -x '"\C-@": _shx_inline_expand' 2>/dev/null || true
-
 shx() {
     local tmp
     tmp="$(mktemp -t shx_cmd.XXXXXX)"
@@ -374,20 +336,6 @@ function _shx_postexec --on-event fish_postexec
         set -gx SHX_LAST_EXIT $last_status
     end
 end
-
-# Inline hotkey expansion (Ctrl+X / Ctrl+Space)
-function _shx_inline_expand
-    set -l query (commandline)
-    if test -z "$query"
-        return
-    end
-    set -l replacement (command shx expand "$query" 2>/dev/null)
-    if test -n "$replacement"
-        commandline -r "$replacement"
-    end
-end
-bind \cx _shx_inline_expand 2>/dev/null
-bind \c@ _shx_inline_expand 2>/dev/null
 
 function shx
     set -l tmp (mktemp -t shx_cmd.XXXXXX)

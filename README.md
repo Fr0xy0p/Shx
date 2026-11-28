@@ -176,24 +176,7 @@ shx fix -e "OSError: [Errno 48] Address already in use"
 npm run build 2>&1 | shx fix
 ```
 
-### 3. Native Terminal Hotkey (`Ctrl+X` / `Ctrl+Space` Inline Replacement)
-Transform plain-English instructions directly on your active command line with **zero context switching**:
-
-1. Type a comment right at your native terminal prompt:
-   ```bash
-   $ # find all mp4 files larger than 1GB modified this week
-   ```
-2. Press **`Ctrl+X`** (or **`Ctrl+Space`**).
-3. The text is replaced in-place on your cursor line:
-   ```bash
-   $ find . -type f -name "*.mp4" -size +1G -mtime -7
-   ```
-4. You are right at your native prompt—inspect it, tweak flags with your arrow keys, or press **Enter** to run!
-
-> [!TIP]
-> Enabled automatically when you run `shx setup` (or add `eval "$(shx init zsh)"` / `bash` / `fish` to your shell profile).
-
-### 4. Audit Safety with AST Guardrails
+### 3. Audit Safety with AST Guardrails
 Audit any command to inspect risk scores, violations, and whether it would be blocked:
 ```bash
 # Critical threat check (blocked)
@@ -209,7 +192,7 @@ shx check "git reset --hard HEAD~1"
 shx check "ls -lh /var/log"
 ```
 
-### 5. Explain Cryptic Flags & Commands
+### 4. Explain Cryptic Flags & Commands
 ```bash
 # Explain flags (tar, rsync, find, etc.)
 shx explain "tar -xzvf archive.tar.gz -C /opt"
@@ -219,7 +202,7 @@ shx explain "rsync -avzP --delete src/ dest/"
 shx explain --last
 ```
 
-### 6. System & Environment Info
+### 5. System & Environment Info
 ```bash
 shx info
 ```
