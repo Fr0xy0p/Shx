@@ -6,7 +6,13 @@ from typing import Dict, Any, Generator, Optional, List
 from pydantic import BaseModel, Field
 
 from shx.core.config import ShxConfig, load_config, SUPPORTED_PROVIDERS
-from shx.llm.prompts import build_translation_prompt, build_fix_prompt, SYSTEM_EXPLAINER_PROMPT
+from shx.llm.prompts import (
+    build_translation_prompt,
+    build_fix_prompt,
+    build_commit_prompt,
+    build_conflict_prompt,
+    SYSTEM_EXPLAINER_PROMPT,
+)
 
 
 def strip_reasoning_blocks(text: str) -> str:
@@ -25,6 +31,31 @@ class CommandSuggestion(BaseModel):
     flags_breakdown: List[FlagExplanation] = Field(default_factory=list)
     notes: Optional[str] = ""
     raw_response: Optional[str] = None
+
+
+class CommitMessage(BaseModel):
+    """Structured Conventional Commit message."""
+
+    title: str
+    body: List[str] = Field(default_factory=list)
+
+    def full_message(self) -> str:
+        """Format full commit message string for git commit."""
+        clean_title = self.title.strip()
+        if self.body:
+            bullets = "\n".join(f"- {b.strip().lstrip('- ')}" for b in self.body if b.strip())
+            if bullets:
+                return f"{clean_title}\n\n{bullets}"
+        return clean_title
+
+
+class ConflictResolution(BaseModel):
+    """Analysis and proposed clean code for a git merge conflict."""
+
+    explanation_ours: str
+    explanation_theirs: str
+    resolution_code: str
+    reasoning: str
 
 
 class LLMError(Exception):
@@ -75,6 +106,51 @@ class LLMClient:
 
         raw_text = self._generate_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg, max_tokens=500)
         return strip_reasoning_blocks(raw_text)
+
+    def generate_commit_message(
+        self,
+        staged_diff: str,
+        staged_stat: str = "",
+        recent_commits: Optional[List[str]] = None,
+        branch_name: str = "",
+        max_tokens: int = 350,
+    ) -> CommitMessage:
+        """Synthesize a Conventional Commit message from staged git changes."""
+        sys_prompt, user_msg = build_commit_prompt(staged_diff, staged_stat, recent_commits, branch_name)
+        provider = self.config.default_provider.lower()
+
+        raw_text = self._generate_completion(provider, sys_prompt, user_msg, max_tokens=max_tokens)
+        cleaned_text = strip_reasoning_blocks(raw_text)
+        return self._parse_commit_json(cleaned_text)
+
+    def resolve_conflict(
+        self,
+        file_path: str,
+        ours_label: str,
+        ours_code: str,
+        theirs_label: str,
+        theirs_code: str,
+        base_code: Optional[str] = None,
+        context_before: str = "",
+        context_after: str = "",
+        max_tokens: int = 600,
+    ) -> ConflictResolution:
+        """Analyze merge conflict and return explanations plus clean resolved code."""
+        sys_prompt, user_msg = build_conflict_prompt(
+            file_path=file_path,
+            ours_label=ours_label,
+            ours_code=ours_code,
+            theirs_label=theirs_label,
+            theirs_code=theirs_code,
+            base_code=base_code,
+            context_before=context_before,
+            context_after=context_after,
+        )
+        provider = self.config.default_provider.lower()
+
+        raw_text = self._generate_completion(provider, sys_prompt, user_msg, max_tokens=max_tokens)
+        cleaned_text = strip_reasoning_blocks(raw_text)
+        return self._parse_conflict_json(cleaned_text)
 
     def stream_explanation(self, command_or_output: str, is_error: bool = False) -> Generator[str, None, None]:
         """Stream explanation chunks."""
@@ -309,3 +385,79 @@ class LLMClient:
                     )
 
         raise LLMError("Model returned an unparseable response")
+
+    def _parse_commit_json(self, raw_text: str) -> CommitMessage:
+        """Extract and validate commit message JSON."""
+        cleaned = strip_reasoning_blocks(raw_text).strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+            cleaned = cleaned.strip()
+
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1:
+            candidate = cleaned[start : end + 1]
+            try:
+                data = json.loads(candidate)
+                if isinstance(data, dict):
+                    title = str(data.get("title") or "").strip()
+                    raw_body = data.get("body") or []
+                    body_bullets = []
+                    if isinstance(raw_body, list):
+                        for b in raw_body:
+                            if isinstance(b, str) and b.strip():
+                                body_bullets.append(b.strip())
+                    elif isinstance(raw_body, str) and raw_body.strip():
+                        body_bullets = [
+                            line.strip().lstrip("-* ")
+                            for line in raw_body.splitlines()
+                            if line.strip()
+                        ]
+
+                    if title:
+                        return CommitMessage(title=title, body=body_bullets)
+            except Exception:
+                pass
+
+        # Fallback parsing: if model returned markdown or plaintext
+        lines = [l.strip() for l in cleaned.splitlines() if l.strip()]
+        if lines:
+            first_line = re.sub(r"^#+\s*", "", lines[0]).strip()
+            rest = [
+                l.lstrip("-* ").strip()
+                for l in lines[1:]
+                if l.strip() and not l.startswith("```")
+            ]
+            return CommitMessage(title=first_line, body=rest)
+
+        raise LLMError("Failed to parse commit message from model response")
+
+    def _parse_conflict_json(self, raw_text: str) -> ConflictResolution:
+        """Extract and validate merge conflict resolution JSON."""
+        cleaned = strip_reasoning_blocks(raw_text).strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+            cleaned = cleaned.strip()
+
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1:
+            candidate = cleaned[start : end + 1]
+            try:
+                data = json.loads(candidate)
+                if isinstance(data, dict):
+                    res_code = data.get("resolution_code")
+                    if isinstance(res_code, str):
+                        return ConflictResolution(
+                            explanation_ours=str(data.get("explanation_ours") or ""),
+                            explanation_theirs=str(data.get("explanation_theirs") or ""),
+                            resolution_code=res_code,
+                            reasoning=str(data.get("reasoning") or ""),
+                        )
+            except Exception:
+                pass
+
+        raise LLMError("Failed to parse conflict resolution from model response")
+
