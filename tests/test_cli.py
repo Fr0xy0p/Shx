@@ -181,3 +181,78 @@ def test_cli_run_standalone_cd_warning(monkeypatch):
     assert res.exit_code == 0
     assert "Shell Navigation Notice" in res.stdout
     assert "shx init --install" in res.stdout
+
+
+def test_cli_fix_command_explicit(monkeypatch):
+    from shx.llm.client import CommandSuggestion
+
+    def fake_fix(*args, **kwargs):
+        assert kwargs.get("failed_command") == "git push origin main"
+        return CommandSuggestion(
+            command="git pull --rebase && git push origin main",
+            summary="Rebase and retry push",
+            flags_breakdown=[],
+        )
+
+    monkeypatch.setattr(LLMClient, "fix", fake_fix)
+    res = runner.invoke(app, ["fix", "git push origin main"], input="a\n")
+    assert res.exit_code == 0
+    assert "Diagnosing failed command:" in res.stdout
+    assert "git push origin main" in res.stdout
+    assert "Fix: Rebase and retry push" in res.stdout
+
+
+def test_cli_fix_command_auto_detect(monkeypatch):
+    from shx.llm.client import CommandSuggestion
+
+    monkeypatch.setenv("SHX_LAST_COMMAND", "python -m http.server 8080")
+    monkeypatch.setenv("SHX_LAST_EXIT", "1")
+    monkeypatch.setenv("SHX_LAST_ERROR", "OSError: [Errno 48] Address already in use")
+
+    def fake_fix(*args, **kwargs):
+        assert "http.server" in kwargs.get("failed_command")
+        return CommandSuggestion(
+            command="python -m http.server 8081",
+            summary="Use port 8081 instead",
+            flags_breakdown=[],
+        )
+
+    monkeypatch.setattr(LLMClient, "fix", fake_fix)
+    res = runner.invoke(app, ["fix"], input="a\n")
+    assert res.exit_code == 0
+    assert "python -m http.server 8080" in res.stdout
+    assert "Exit code: 1" in res.stdout
+    assert "Fix: Use port 8081 instead" in res.stdout
+
+
+def test_cli_fix_no_error_detected(tmp_path, monkeypatch):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    monkeypatch.delenv("SHX_LAST_COMMAND", raising=False)
+    monkeypatch.delenv("SHX_LAST_EXIT", raising=False)
+    monkeypatch.delenv("SHX_LAST_ERROR", raising=False)
+    monkeypatch.setenv("SHX_HISTORY_FILE", str(tmp_path / "history.log"))
+
+    res = runner.invoke(app, ["fix"])
+    assert res.exit_code != 0
+    assert "No failed command or error detected" in res.stdout
+
+
+def test_cli_main_bang_shortcut(monkeypatch):
+    import sys
+    import pytest
+    from shx.cli import main
+
+    monkeypatch.setattr(sys, "argv", ["shx", "!"])
+    monkeypatch.setenv("SHX_LAST_COMMAND", "cargo build")
+
+    called = False
+
+    def fake_handle_fix(*args, **kwargs):
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr("shx.cli._handle_fix", fake_handle_fix)
+    with pytest.raises(SystemExit):
+        main()
+    assert called is True
+

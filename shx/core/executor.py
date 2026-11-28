@@ -82,6 +82,12 @@ def log_command_history(command: str, exit_code: Optional[int] = None, output_sn
 
 def get_last_history_command() -> Optional[str]:
     """Retrieve the most recent command recorded in shx history, supporting JSONL and legacy formats."""
+    entry = get_last_history_entry()
+    return entry.get("cmd") if entry else None
+
+
+def get_last_history_entry() -> Optional[dict]:
+    """Retrieve the most recent full entry recorded in shx history (cmd, exit, out)."""
     hfile = get_history_file()
     if not hfile.exists():
         return None
@@ -95,14 +101,99 @@ def get_last_history_command() -> Optional[str]:
                 try:
                     data = json.loads(line_str)
                     if "cmd" in data:
-                        return data["cmd"]
+                        return data
                 except Exception:
                     pass
             if "] CMD: " in line_str:
-                return line_str.split("] CMD: ", 1)[1].strip()
+                cmd = line_str.split("] CMD: ", 1)[1].strip()
+                return {"cmd": cmd, "exit": None, "out": ""}
     except Exception:
         pass
     return None
+
+
+def is_shx_command(cmd: Optional[str]) -> bool:
+    """Check if command is an invocation of shx or agn itself."""
+    if not cmd:
+        return True
+    cleaned = cmd.strip()
+    if not cleaned:
+        return True
+    first = cleaned.split()[0]
+    base = Path(first).name
+    return (
+        base in ("shx", "agn")
+        or base.startswith("shx")
+        or base.startswith("agn")
+        or cleaned.startswith("shx ")
+        or cleaned.startswith("agn ")
+        or cleaned.startswith("shx!")
+    )
+
+
+def get_last_shell_history_command() -> Optional[str]:
+    """Read the user's active shell history file to retrieve the last terminal command."""
+    home = Path.home()
+    history_files = [
+        home / ".zsh_history",
+        home / ".bash_history",
+        home / ".local" / "share" / "fish" / "fish_history",
+    ]
+    for hpath in history_files:
+        if not hpath.exists():
+            continue
+        try:
+            lines = hpath.read_text(encoding="latin-1", errors="ignore").splitlines()
+            for line in reversed(lines[-50:]):
+                raw = line.strip()
+                if not raw:
+                    continue
+                cmd = raw
+                # Zsh extended format: ': 1711234567:0;command'
+                if raw.startswith(":") and ";" in raw:
+                    cmd = raw.split(";", 1)[1].strip()
+                elif raw.startswith("- cmd:"):
+                    cmd = raw.split("- cmd:", 1)[1].strip()
+
+                # Filter out empty or shx invocations
+                if cmd and not is_shx_command(cmd):
+                    return cmd
+        except Exception:
+            continue
+    return None
+
+
+def get_last_error_context() -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    """Determine the last failed command, error output snippet, and exit code from env, history, or shell logs."""
+    # 1. Environment variables set by shell integration hooks
+    env_cmd = os.environ.get("SHX_LAST_COMMAND")
+    env_exit = os.environ.get("SHX_LAST_EXIT")
+    env_out = os.environ.get("SHX_LAST_ERROR", "")
+    exit_code = int(env_exit) if env_exit and env_exit.isdigit() else None
+
+    # Ignore shx self-invocations stored in environment
+    if env_cmd and not is_shx_command(env_cmd):
+        return env_cmd, env_out, exit_code
+
+    # 2. Check shx's own history log for a recorded failure
+    last_entry = get_last_history_entry()
+    if last_entry:
+        entry_cmd = last_entry.get("cmd")
+        entry_exit = last_entry.get("exit")
+        entry_out = last_entry.get("out", "")
+        if entry_exit is not None and entry_exit != 0 and not is_shx_command(entry_cmd):
+            return entry_cmd, entry_out, entry_exit
+
+    # 3. Read last command from native shell history
+    shell_cmd = get_last_shell_history_command()
+    if shell_cmd and not is_shx_command(shell_cmd):
+        return shell_cmd, "", exit_code
+
+    # 4. Fallback to whatever last command was recorded in shx history
+    if last_entry and last_entry.get("cmd") and not is_shx_command(last_entry.get("cmd")):
+        return last_entry.get("cmd"), last_entry.get("out", ""), last_entry.get("exit")
+
+    return None, None, None
 
 
 def execute_command_interactive(command: str) -> int:
@@ -169,7 +260,24 @@ def get_shell_init_script(shell_name: str) -> str:
     """Return the shell function wrapper that enables directory navigation and environment changes."""
     s = shell_name.strip().lower()
     if s == "zsh":
-        return """# shx shell integration for zsh
+        return r"""# shx shell integration for zsh
+_shx_preexec() {
+    case "$1" in
+        shx*|"shx "*|"shx\ *"|*"/bin/shx"*) ;;
+        *) export SHX_LAST_COMMAND="$1" ;;
+    esac
+}
+_shx_precmd() {
+    local last_exit="$?"
+    case "$SHX_LAST_COMMAND" in
+        shx*|"shx "*|*"/bin/shx"*) ;;
+        *) export SHX_LAST_EXIT="$last_exit" ;;
+    esac
+}
+autoload -Uz add-zsh-hook 2>/dev/null
+add-zsh-hook preexec _shx_preexec 2>/dev/null
+add-zsh-hook precmd _shx_precmd 2>/dev/null
+
 shx() {
     local tmp
     tmp="$(mktemp -t shx_cmd.XXXXXX)"
@@ -190,6 +298,16 @@ shx() {
 """
     elif s == "bash":
         return """# shx shell integration for bash
+_shx_prompt_command() {
+    local last_exit="$?"
+    case "$SHX_LAST_COMMAND" in
+        shx*|"shx "*|*"/bin/shx"*) ;;
+        *) export SHX_LAST_EXIT="$last_exit" ;;
+    esac
+}
+trap 'case "$BASH_COMMAND" in shx*|*"/bin/shx"*) ;; *) export SHX_LAST_COMMAND="$BASH_COMMAND" ;; esac' DEBUG 2>/dev/null
+PROMPT_COMMAND="_shx_prompt_command; ${PROMPT_COMMAND:-}"
+
 shx() {
     local tmp
     tmp="$(mktemp -t shx_cmd.XXXXXX)"
@@ -209,7 +327,16 @@ shx() {
 }
 """
     elif s == "fish":
-        return """# shx shell integration for fish
+        return r"""# shx shell integration for fish
+function _shx_postexec --on-event fish_postexec
+    set -l last_cmd $argv[1]
+    set -l last_status $status
+    if not string match -r '^shx(\s|$)' $last_cmd
+        set -gx SHX_LAST_COMMAND $last_cmd
+        set -gx SHX_LAST_EXIT $last_status
+    end
+end
+
 function shx
     set -l tmp (mktemp -t shx_cmd.XXXXXX)
     env SHX_CMD_FILE="$tmp" command shx $argv

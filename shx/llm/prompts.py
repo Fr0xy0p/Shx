@@ -78,3 +78,69 @@ def build_translation_prompt(query: str, context: Dict[str, Any]) -> Tuple[str, 
         f"[/UNTRUSTED_ENVIRONMENT_DATA]"
     )
     return sys_prompt, user_message
+
+
+SYSTEM_FIX_PROMPT = """You are `shx fix`. Diagnose the terminal failure and output the minimal, safe shell command to fix it.
+Platform: {os} ({shell}, {cwd}, git: {is_git}).
+Respond with ONLY valid JSON:
+{{
+  "command": "<fix command to run>",
+  "summary": "<1-sentence explanation>",
+  "flags_breakdown": [],
+  "notes": ""
+}}"""
+
+
+def build_fix_prompt(
+    failed_command: str,
+    error_output: str,
+    exit_code: Any,
+    context: Dict[str, Any],
+) -> Tuple[str, str]:
+    """Build system and user prompts for diagnosing and fixing a failed command."""
+    git_info = context.get("git", {})
+    is_git_str = "Yes (root: " + str(git_info.get("git_root")) + ")" if git_info.get("is_git") else "No"
+
+    raw_samples = context.get("directory_sample", [])[:6]
+    sanitized = []
+    for name in raw_samples:
+        clean_name = re.sub(r"[\x00-\x1f\x7f-\x9f\n\r\t]", " ", str(name)).strip()[:60]
+        if clean_name:
+            sanitized.append(clean_name)
+    sample = ", ".join(sanitized) or "(empty)"
+
+    sys_prompt = SYSTEM_FIX_PROMPT.format(
+        os=context.get("os", "Unknown"),
+        platform=context.get("platform", "Unknown"),
+        arch=context.get("arch", "Unknown"),
+        shell=context.get("shell", "bash"),
+        cwd=context.get("cwd", "."),
+        is_git=is_git_str,
+    )
+
+    cmd_line = f"Failed command: {failed_command.strip()}" if failed_command.strip() else "Failed command: (unknown)"
+    exit_line = f"Exit code: {exit_code}\n" if exit_code is not None else ""
+
+    if error_output.strip():
+        err_lines = error_output.strip().splitlines()
+        if len(err_lines) > 9:
+            trimmed_err = "\n".join(err_lines[:3] + ["..."] + err_lines[-6:])
+        else:
+            trimmed_err = "\n".join(err_lines)
+        if len(trimmed_err) > 400:
+            trimmed_err = trimmed_err[:400] + "..."
+        error_section = f"Error output:\n```\n{trimmed_err}\n```\n"
+    else:
+        error_section = ""
+
+    user_message = (
+        f"Fix this failure:\n"
+        f"{cmd_line}\n"
+        f"{exit_line}"
+        f"{error_section}"
+        f"[UNTRUSTED_ENVIRONMENT_DATA]\n"
+        f"Directory files sample: {sample}\n"
+        f"[/UNTRUSTED_ENVIRONMENT_DATA]"
+    )
+    return sys_prompt, user_message
+

@@ -13,10 +13,14 @@
    - Parses the command into an Abstract Syntax Tree (AST) before execution.
    - Blocks **Critical** threats (e.g., `rm -rf /`, `rm -rf /*`, `:(){ :|:& };:`, raw disk writes like `dd of=/dev/sda`, `chmod -R 777 /var`).
    - Warns on **Dangerous** patterns (e.g., `curl ... | bash`, `git reset --hard`, `sudo`, `kill -9`).
-3. **Cryptic Flags Explainer**:
+3. **Auto-Repair Failed Commands (`shx fix` / `shx !`)**:
+   - Instantly diagnoses terminal failures (git conflicts, permission issues, port conflicts, syntax errors).
+   - Shell hook auto-captures the last failed command and exit code.
+   - Synthesizes and pre-validates the exact fix before interactive execution.
+4. **Cryptic Flags Explainer**:
    - High-speed offline knowledge base for notoriously cryptic Unix utilities: `tar`, `find`, `rsync`, `chmod`, `curl`, `awk`, `sed`, `grep`, `xargs`, `lsof`, `ps`.
    - AI-powered deep explainer for complex shell pipelines and terminal error messages.
-4. **Interactive Rich Terminal UI**:
+5. **Interactive Rich Terminal UI**:
    - Color-coded risk badges (`SAFE`, `MODERATE RISK`, `DANGEROUS`, `CRITICAL - BLOCKED`).
    - Quick interactive menu: `[E]xecute`, `[C]opy to clipboard`, `[Ex]plain`, `[M]odify`, `[A]bort`.
 
@@ -155,7 +159,24 @@ shx "convert all png images to webp in this directory"
 shx "show top 5 memory consuming processes"
 ```
 
-### 2. Audit Safety with AST Guardrails
+### 2. Auto-Repair Failed Commands (`shx fix` / `shx !`)
+Instantly diagnose terminal failures and generate verified fixes:
+```bash
+# Auto-detect last failed command and error
+shx fix
+
+# Or use the instant shortcut
+shx !
+
+# Or fix an explicit command or error output
+shx fix "git push origin main"
+shx fix -e "OSError: [Errno 48] Address already in use"
+
+# Pipe errors directly into shx fix
+npm run build 2>&1 | shx fix
+```
+
+### 3. Audit Safety with AST Guardrails
 Audit any command to inspect risk scores, violations, and whether it would be blocked:
 ```bash
 # Critical threat check (blocked)

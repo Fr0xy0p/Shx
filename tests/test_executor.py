@@ -6,6 +6,8 @@ import subprocess
 from shx.core.executor import (
     log_command_history,
     get_last_history_command,
+    get_last_history_entry,
+    get_last_error_context,
     execute_command_interactive,
     is_shell_state_command,
     get_shell_init_script,
@@ -22,6 +24,11 @@ def test_multiline_history_jsonl(tmp_path, monkeypatch):
 
     last = get_last_history_command()
     assert last == multiline_cmd
+
+    entry = get_last_history_entry()
+    assert entry is not None
+    assert entry["cmd"] == multiline_cmd
+    assert entry["exit"] == 0
 
     if os.name == "posix":
         mode = stat.S_IMODE(os.stat(hfile).st_mode)
@@ -74,15 +81,71 @@ def test_get_shell_init_script():
     zsh_script = get_shell_init_script("zsh")
     assert "shx()" in zsh_script
     assert "SHX_CMD_FILE" in zsh_script
+    assert "SHX_LAST_COMMAND" in zsh_script
     assert 'eval "$cmd"' in zsh_script
 
     bash_script = get_shell_init_script("bash")
     assert "shx()" in bash_script
     assert "history -s" in bash_script
+    assert "SHX_LAST_COMMAND" in bash_script
 
     fish_script = get_shell_init_script("fish")
     assert "function shx" in fish_script
     assert 'eval "$cmd"' in fish_script
+    assert "SHX_LAST_COMMAND" in fish_script
+
+
+def test_get_last_error_context(tmp_path, monkeypatch):
+    # 1. Test environment variable precedence
+    monkeypatch.setenv("SHX_LAST_COMMAND", "npm run build")
+    monkeypatch.setenv("SHX_LAST_EXIT", "2")
+    monkeypatch.setenv("SHX_LAST_ERROR", "Module build failed")
+
+    cmd, out, code = get_last_error_context()
+    assert cmd == "npm run build"
+    assert out == "Module build failed"
+    assert code == 2
+
+    # 2. Test fallback to history log when env is cleared
+    monkeypatch.delenv("SHX_LAST_COMMAND", raising=False)
+    monkeypatch.delenv("SHX_LAST_EXIT", raising=False)
+    monkeypatch.delenv("SHX_LAST_ERROR", raising=False)
+
+    hfile = tmp_path / "test_err_hist.log"
+    monkeypatch.setenv("SHX_HISTORY_FILE", str(hfile))
+    log_command_history("docker run -p 8080:8080 app", exit_code=125, output_snippet="port is already allocated")
+
+    cmd2, out2, code2 = get_last_error_context()
+    assert cmd2 == "docker run -p 8080:8080 app"
+    assert "port is already allocated" in out2
+    assert code2 == 125
+
+    # 3. Test that SHX_LAST_COMMAND="shx fix" or "shx !" is ignored and falls back to history
+    monkeypatch.setenv("SHX_LAST_COMMAND", "shx fix")
+    cmd3, out3, code3 = get_last_error_context()
+    assert cmd3 == "docker run -p 8080:8080 app"
+
+    monkeypatch.setenv("SHX_LAST_COMMAND", "shx !")
+    cmd4, out4, code4 = get_last_error_context()
+    assert cmd4 == "docker run -p 8080:8080 app"
+
+
+def test_is_shx_command():
+    from shx.core.executor import is_shx_command
+
+    assert is_shx_command("shx") is True
+    assert is_shx_command("shx fix") is True
+    assert is_shx_command("shx !") is True
+    assert is_shx_command("shx! ") is True
+    assert is_shx_command("/usr/local/bin/shx run") is True
+    assert is_shx_command("agn fix") is True
+    assert is_shx_command("") is True
+    assert is_shx_command(None) is True
+
+    assert is_shx_command("git status") is False
+    assert is_shx_command("git push") is False
+    assert is_shx_command("python script.py") is False
+    assert is_shx_command("npm start") is False
 
 
 def test_install_shell_integration(tmp_path, monkeypatch):

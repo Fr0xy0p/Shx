@@ -29,6 +29,8 @@ from shx.core.executor import (
     is_shell_state_command,
     get_shell_init_script,
     install_shell_integration,
+    get_last_error_context,
+    is_shx_command,
 )
 from shx.llm.client import LLMClient, LLMError, FlagExplanation
 from shx.ui.console import (
@@ -224,6 +226,207 @@ def _handle_run_query(query: str):
             console.print(f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]")
 
 
+def _handle_fix(
+    target: Optional[List[str]] = None,
+    last: bool = False,
+    error: Optional[str] = None,
+):
+    """Diagnose a failed command or terminal error output and execute/copy a verified fix."""
+    failed_cmd: Optional[str] = None
+    error_output: str = error or ""
+    exit_code: Optional[int] = None
+
+    # Check for piped input (e.g. cat err.log | shx fix)
+    if not sys.stdin.isatty():
+        try:
+            piped_text = sys.stdin.read().strip()
+            if piped_text:
+                error_output = (error_output + "\n" + piped_text).strip() if error_output else piped_text
+        except Exception:
+            pass
+
+    if target:
+        failed_cmd = " ".join(target).strip()
+
+    det_cmd, det_out, det_exit = get_last_error_context()
+    if not failed_cmd or is_shx_command(failed_cmd):
+        failed_cmd = det_cmd
+    if not error_output and det_out:
+        error_output = det_out
+    if exit_code is None and det_exit is not None:
+        exit_code = det_exit
+
+    if not failed_cmd and not error_output:
+        console.print("[bold yellow]No failed command or error detected automatically.[/bold yellow]")
+        console.print("[dim]Provide the failed command or error: [bold cyan]shx fix <command>[/bold cyan] or [bold cyan]shx fix -e \"<error>\"[/bold cyan][/dim]")
+        raise typer.Exit(1)
+
+    console.print()
+    if failed_cmd:
+        console.print(f"[dim]Diagnosing failed command:[/dim] [bold red]{escape(failed_cmd)}[/bold red]")
+    if exit_code is not None:
+        console.print(f"[dim]Exit code:[/dim] [yellow]{exit_code}[/yellow]")
+    if error_output:
+        first_line = error_output.strip().splitlines()[0][:100]
+        console.print(f"[dim]Detected error:[/dim] [italic red]{escape(first_line)}[/italic red]")
+    console.print()
+
+    config = load_config()
+    client = LLMClient(config)
+    context = get_system_context()
+
+    try:
+        with console.status(f"[bold cyan]Synthesizing fix via {config.default_provider}...[/bold cyan]", spinner="dots"):
+            suggestion = client.fix(
+                failed_command=failed_cmd or "",
+                error_output=error_output,
+                exit_code=exit_code,
+                context=context,
+            )
+    except KeyboardInterrupt:
+        console.print("\n[dim]Aborted repair.[/dim]")
+        sys.exit(130)
+    except LLMError as e:
+        console.print(f"\n[bold red]LLM Error:[/bold red] {escape(str(e))}")
+        sys.exit(1)
+    except Exception as e:
+        console.print(f"\n[bold red]Unexpected error:[/bold red] {escape(str(e))}")
+        sys.exit(1)
+
+    cmd = suggestion.command.strip()
+    if not cmd:
+        console.print("[bold red]Could not synthesize a fix for the given error.[/bold red]")
+        sys.exit(1)
+
+    report = guardrail.evaluate(cmd)
+    if not config.strict_safety and report.level == RiskLevel.CRITICAL:
+        report.is_blocked = False
+
+    flags = list(suggestion.flags_breakdown)
+    if not flags:
+        local_flags = explain_local_command(cmd)
+        flags = [FlagExplanation(flag=lf.flag, description=f"{lf.name}: {lf.description}") for lf in local_flags]
+
+    if config.auto_copy_clipboard:
+        copy_to_clipboard(cmd)
+
+    render_command_card(
+        command=cmd,
+        summary=f"Fix: {suggestion.summary}",
+        report=report,
+        flags_breakdown=flags,
+        notes=suggestion.notes,
+    )
+
+    if not config.require_confirmation and report.level == RiskLevel.SAFE and not report.is_blocked:
+        console.print(f"\n[dim]Auto-executing fix (require_confirmation=False):[/dim] [cyan]{escape(cmd)}[/cyan]\n")
+        cmd_file = os.environ.get("SHX_CMD_FILE")
+        if cmd_file:
+            try:
+                Path(cmd_file).write_text(cmd, encoding="utf-8")
+                log_command_history(cmd, exit_code=0)
+                sys.exit(0)
+            except Exception:
+                pass
+
+        if is_shell_state_command(cmd):
+            copy_to_clipboard(cmd)
+            log_command_history(cmd, exit_code=0)
+            console.print(
+                "[bold yellow]⚠ Shell Navigation Notice:[/bold yellow] "
+                "In Unix/macOS, a child process cannot directly change your parent terminal's working directory.\n"
+            )
+            console.print("[bold green]✔ Command copied to clipboard![/bold green] Press [bold]Cmd+V[/bold] and [bold]Enter[/bold] to run.\n")
+            sys.exit(0)
+
+        exit_code = execute_command_interactive(cmd)
+        sys.exit(exit_code)
+
+    while True:
+        action = prompt_action(report)
+
+        if action in ("e", "execute"):
+            if report.is_blocked:
+                console.print(
+                    "[bold red]Action blocked. Execution is prevented by safety guardrails. "
+                    "Use '[bold cyan]ex[/bold cyan]' to explain or '[bold cyan]a[/bold cyan]' to abort.[/bold red]"
+                )
+                continue
+
+            if not config.strict_safety and report.level == RiskLevel.CRITICAL:
+                typed = Prompt.ask("[bold red]This is a CRITICAL command. Type 'yes' to proceed with execution[/bold red]")
+                if typed.strip().lower() != "yes":
+                    console.print("[yellow]Execution cancelled.[/yellow]")
+                    continue
+
+            cmd_file = os.environ.get("SHX_CMD_FILE")
+            if cmd_file:
+                try:
+                    Path(cmd_file).write_text(cmd, encoding="utf-8")
+                    console.print(f"\n[dim]Running fix:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
+                    log_command_history(cmd, exit_code=0)
+                    sys.exit(0)
+                except Exception as e:
+                    console.print(f"[yellow]Warning: Could not hand off command to shell: {escape(str(e))}[/yellow]")
+
+            if is_shell_state_command(cmd):
+                copy_to_clipboard(cmd)
+                log_command_history(cmd, exit_code=0)
+                console.print(f"\n[dim]Running fix:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
+                console.print(
+                    "[bold yellow]⚠ Shell Navigation Notice:[/bold yellow] "
+                    "In Unix/macOS, an external process cannot directly change your parent terminal's working directory.\n"
+                )
+                console.print(
+                    "[bold green]✔ Command copied to clipboard![/bold green] "
+                    "Press [bold]Cmd+V[/bold] (or [bold]Ctrl+Shift+V[/bold]) and [bold]Enter[/bold] to navigate right now.\n"
+                )
+                sys.exit(0)
+
+            console.print(f"\n[dim]Running fix:[/dim] [cyan]{escape(cmd)}[/cyan]\n")
+            res_code = execute_command_interactive(cmd)
+            sys.exit(res_code)
+
+        elif action in ("c", "copy"):
+            success = copy_to_clipboard(cmd)
+            if success:
+                console.print("[bold green]✔ Copied fix command to system clipboard![/bold green]")
+            else:
+                console.print("[yellow]Clipboard tool not found. You can copy the command manually.[/yellow]")
+            break
+
+        elif action in ("ex", "x", "explain"):
+            try:
+                with console.status("[bold cyan]Generating deep explanation...[/bold cyan]", spinner="dots"):
+                    explanation = client.explain(cmd)
+                render_markdown_explanation(explanation)
+            except Exception as e:
+                console.print(f"[yellow]Could not fetch full AI explanation: {escape(str(e))}[/yellow]")
+                local_flags = explain_local_command(cmd)
+                if local_flags:
+                    md_text = "### Offline Flag Breakdown\n"
+                    for lf in local_flags:
+                        md_text += f"- **`{lf.flag}`** ({lf.name}): {lf.description}\n"
+                    render_markdown_explanation(md_text)
+
+        elif action in ("m", "modify"):
+            new_cmd = Prompt.ask("[bold cyan]Edit fix command[/bold cyan]", default=cmd)
+            if new_cmd and new_cmd != cmd:
+                cmd = new_cmd
+                report = guardrail.evaluate(cmd)
+                if not config.strict_safety and report.level == RiskLevel.CRITICAL:
+                    report.is_blocked = False
+                local_flags = explain_local_command(cmd)
+                flags = [FlagExplanation(flag=lf.flag, description=f"{lf.name}: {lf.description}") for lf in local_flags]
+                render_command_card(cmd, "Modified fix command", report, flags)
+
+        elif action in ("a", "q", "abort"):
+            console.print("[dim]Aborted.[/dim]")
+            sys.exit(0)
+        else:
+            console.print(f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]")
+
+
 @app.callback(invoke_without_command=True)
 def main_entry(
     ctx: typer.Context,
@@ -240,12 +443,23 @@ def main_entry(
         console.print("[bold]Quick Examples:[/bold]")
         console.print("  [green]shx \"find files modified in last 24h over 50MB\"[/green]")
         console.print("  [green]shx \"compress all png files into an archive\"[/green]")
+        console.print("  [green]shx fix[/green] (or [green]shx ![/green] to auto-repair last error)")
         console.print("  [green]shx explain \"tar -xzvf archive.tar.gz\"[/green]")
         console.print("  [green]shx check \"rm -rf /var/log/*\"[/green]")
         console.print("  [green]shx config[/green]")
         console.print()
         console.print("Run [cyan]shx --help[/cyan] to see all available commands.")
         console.print()
+
+
+@app.command("fix", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
+def fix_command(
+    target: Optional[List[str]] = typer.Argument(None, help="Failed command or error description to diagnose and repair"),
+    last: bool = typer.Option(False, "--last", "-l", help="Explicitly fix the last command recorded in shx history"),
+    error: Optional[str] = typer.Option(None, "--error", "-e", help="Explicit error text or traceback to diagnose"),
+):
+    """Diagnose a failed terminal command and generate a verified fix command."""
+    _handle_fix(target=target, last=last, error=error)
 
 
 @app.command("run")
@@ -489,6 +703,7 @@ def main():
     """Main CLI entry point for console_scripts."""
     known_commands = {
         "run",
+        "fix",
         "explain",
         "check",
         "config",
@@ -501,6 +716,10 @@ def main():
         "-V",
         "-v",
     }
+    # Shortcut: `shx !` maps directly to `shx fix`
+    if len(sys.argv) > 1 and sys.argv[1] == "!":
+        sys.argv[1] = "fix"
+
     if len(sys.argv) > 1 and sys.argv[1] not in known_commands and not sys.argv[1].startswith("-"):
         sys.argv.insert(1, "run")
     app()

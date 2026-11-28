@@ -6,7 +6,7 @@ from typing import Dict, Any, Generator, Optional, List
 from pydantic import BaseModel, Field
 
 from shx.core.config import ShxConfig, load_config, SUPPORTED_PROVIDERS
-from shx.llm.prompts import build_translation_prompt, SYSTEM_EXPLAINER_PROMPT
+from shx.llm.prompts import build_translation_prompt, build_fix_prompt, SYSTEM_EXPLAINER_PROMPT
 
 
 def strip_reasoning_blocks(text: str) -> str:
@@ -43,7 +43,25 @@ class LLMClient:
         sys_prompt, user_msg = build_translation_prompt(query, context)
         provider = self.config.default_provider.lower()
 
-        raw_text = self._generate_completion(provider, sys_prompt, user_msg)
+        raw_text = self._generate_completion(provider, sys_prompt, user_msg, max_tokens=400)
+        cleaned_text = strip_reasoning_blocks(raw_text)
+        return self._parse_suggestion_json(cleaned_text)
+
+    def fix(
+        self,
+        failed_command: str,
+        error_output: str = "",
+        exit_code: Optional[int] = None,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> CommandSuggestion:
+        """Diagnose a failed command and error output, returning a verified fix command suggestion."""
+        from shx.core.context import get_system_context
+
+        ctx = context or get_system_context()
+        sys_prompt, user_msg = build_fix_prompt(failed_command, error_output, exit_code, ctx)
+        provider = self.config.default_provider.lower()
+
+        raw_text = self._generate_completion(provider, sys_prompt, user_msg, max_tokens=250)
         cleaned_text = strip_reasoning_blocks(raw_text)
         return self._parse_suggestion_json(cleaned_text)
 
@@ -55,7 +73,7 @@ class LLMClient:
         else:
             user_msg = f"Please explain this shell command in detail:\n```bash\n{command_or_output}\n```"
 
-        raw_text = self._generate_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg)
+        raw_text = self._generate_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg, max_tokens=700)
         return strip_reasoning_blocks(raw_text)
 
     def stream_explanation(self, command_or_output: str, is_error: bool = False) -> Generator[str, None, None]:
@@ -68,12 +86,18 @@ class LLMClient:
 
         yield from self._stream_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg)
 
-    def _generate_completion(self, provider: str, system_prompt: str, user_prompt: str) -> str:
+    def _generate_completion(
+        self,
+        provider: str,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 700,
+    ) -> str:
         """Direct completion generation dispatch."""
         if provider == "gemini":
-            return self._call_gemini(system_prompt, user_prompt)
+            return self._call_gemini(system_prompt, user_prompt, max_tokens=max_tokens)
         elif provider in ("openai", "groq", "ollama"):
-            return self._call_openai_compatible(provider, system_prompt, user_prompt)
+            return self._call_openai_compatible(provider, system_prompt, user_prompt, max_tokens=max_tokens)
         else:
             supported = ", ".join(SUPPORTED_PROVIDERS)
             raise LLMError(f"Unsupported provider: '{provider}'. Supported: {supported}.")
@@ -89,7 +113,7 @@ class LLMClient:
             raise LLMError(f"Unsupported provider: '{provider}'. Supported: {supported}.")
 
     # ---- Google Gemini Provider ----
-    def _call_gemini(self, system_prompt: str, user_prompt: str) -> str:
+    def _call_gemini(self, system_prompt: str, user_prompt: str, max_tokens: int = 700) -> str:
         api_key = self.config.get_api_key("gemini")
         if not api_key:
             raise LLMError(
@@ -100,10 +124,13 @@ class LLMClient:
             from google import genai
             client = genai.Client(api_key=api_key)
             model_name = self.config.get_model("gemini")
+            config = {"system_instruction": system_prompt}
+            if max_tokens:
+                config["max_output_tokens"] = max_tokens
             response = client.models.generate_content(
                 model=model_name,
                 contents=user_prompt,
-                config={"system_instruction": system_prompt},
+                config=config,
             )
             return response.text or ""
         except LLMError:
@@ -155,7 +182,13 @@ class LLMClient:
 
         return OpenAI(api_key=api_key), model
 
-    def _call_openai_compatible(self, provider: str, system_prompt: str, user_prompt: str) -> str:
+    def _call_openai_compatible(
+        self,
+        provider: str,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 700,
+    ) -> str:
         client, model = self._get_openai_client(provider)
         try:
             response = client.chat.completions.create(
@@ -165,6 +198,7 @@ class LLMClient:
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.1,
+                max_tokens=max_tokens,
             )
             return response.choices[0].message.content or ""
         except LLMError:
@@ -172,7 +206,13 @@ class LLMClient:
         except Exception as e:
             raise LLMError(f"{provider.capitalize()} API error: {str(e)}")
 
-    def _stream_openai_compatible(self, provider: str, system_prompt: str, user_prompt: str) -> Generator[str, None, None]:
+    def _stream_openai_compatible(
+        self,
+        provider: str,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 900,
+    ) -> Generator[str, None, None]:
         client, model = self._get_openai_client(provider)
         try:
             response_stream = client.chat.completions.create(
@@ -182,6 +222,7 @@ class LLMClient:
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.1,
+                max_tokens=max_tokens,
                 stream=True,
             )
             for chunk in response_stream:
@@ -216,18 +257,27 @@ class LLMClient:
                     cmd_val = data.get("command")
                     if isinstance(cmd_val, str) and cmd_val.strip():
                         raw_breakdown = data.get("flags_breakdown") or []
-                        if isinstance(raw_breakdown, list) and all(isinstance(item, dict) for item in raw_breakdown):
-                            breakdown = [
-                                FlagExplanation(flag=item.get("flag", ""), description=item.get("description", ""))
-                                for item in raw_breakdown
-                            ]
-                            return CommandSuggestion(
-                                command=cmd_val.strip(),
-                                summary=str(data.get("summary") or ""),
-                                flags_breakdown=breakdown,
-                                notes=str(data.get("notes") or ""),
-                                raw_response=raw_text,
-                            )
+                        breakdown = []
+                        if isinstance(raw_breakdown, list):
+                            for item in raw_breakdown:
+                                if isinstance(item, dict):
+                                    breakdown.append(
+                                        FlagExplanation(
+                                            flag=str(item.get("flag", "")),
+                                            description=str(item.get("description", "")),
+                                        )
+                                    )
+                                elif isinstance(item, str) and item.strip():
+                                    breakdown.append(
+                                        FlagExplanation(flag=item.strip(), description="")
+                                    )
+                        return CommandSuggestion(
+                            command=cmd_val.strip(),
+                            summary=str(data.get("summary") or ""),
+                            flags_breakdown=breakdown,
+                            notes=str(data.get("notes") or ""),
+                            raw_response=raw_text,
+                        )
             except Exception:
                 pass
 
