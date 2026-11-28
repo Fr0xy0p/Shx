@@ -374,8 +374,12 @@ shx() {
 """
 
 
-def install_shell_integration(shell_name: Optional[str] = None) -> Tuple[bool, str]:
-    """Append shell integration line to the appropriate user shell rc file."""
+def get_shell_rc_path(shell_name: Optional[str] = None) -> Path:
+    """Resolve shell configuration file path, supporting test override via SHX_SHELL_RC_PATH."""
+    env_override = os.environ.get("SHX_SHELL_RC_PATH")
+    if env_override:
+        return Path(env_override)
+
     if not shell_name:
         shell_env = os.environ.get("SHELL", "")
         shell_name = Path(shell_env).name if shell_env else ("zsh" if platform.system() == "Darwin" else "bash")
@@ -383,16 +387,90 @@ def install_shell_integration(shell_name: Optional[str] = None) -> Tuple[bool, s
 
     home = Path.home()
     if shell_clean == "zsh":
-        rc_path = home / ".zshrc"
+        return home / ".zshrc"
     elif shell_clean == "bash":
         if platform.system() == "Darwin":
-            rc_path = home / ".bash_profile" if (home / ".bash_profile").exists() else home / ".bashrc"
+            return home / ".bash_profile" if (home / ".bash_profile").exists() else home / ".bashrc"
         else:
-            rc_path = home / ".bashrc"
+            return home / ".bashrc"
     elif shell_clean == "fish":
-        rc_path = home / ".config" / "fish" / "config.fish"
+        return home / ".config" / "fish" / "config.fish"
+    return home / ".profile"
+
+
+def add_shell_alias(alias_name: str, command: str, shell_name: Optional[str] = None) -> Tuple[bool, str, Path]:
+    """Append a permanent shell alias to user's shell rc file AND create an instant binary wrapper in ~/.local/bin."""
+    import re
+
+    raw_name = alias_name.strip()
+    # Normalize spaces into hyphens (e.g. "my-docker clean" -> "my-docker-clean")
+    clean_name = re.sub(r"\s+", "-", raw_name).lower()
+    if not clean_name or not re.match(r"^[a-zA-Z0-9_-]+$", clean_name):
+        return False, "Alias name must only contain alphanumeric characters, underscores, or hyphens.", Path()
+
+    rc_path = get_shell_rc_path(shell_name)
+    shell_env = shell_name or os.environ.get("SHELL", "zsh" if platform.system() == "Darwin" else "bash")
+    shell_clean = Path(shell_env).name.lower()
+
+    escaped_cmd = command.replace("'", r"'\''")
+    if "fish" in shell_clean:
+        alias_line = f"alias {clean_name} '{escaped_cmd}'"
     else:
-        rc_path = home / ".profile"
+        alias_line = f"alias {clean_name}='{escaped_cmd}'"
+
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    block = f"\n# Added by shx on {date_str}\n{alias_line}\n"
+
+    try:
+        # 1. Write alias to ~/.zshrc or ~/.bashrc
+        rc_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(rc_path, "a", encoding="utf-8") as f:
+            f.write(block)
+
+        # 2. Write executable script wrapper into ~/.local/bin so it works INSTANTLY in the current terminal tab without sourcing!
+        local_bin_override = os.environ.get("SHX_LOCAL_BIN_DIR")
+        local_bin = Path(local_bin_override) if local_bin_override else Path.home() / ".local" / "bin"
+        try:
+            local_bin.mkdir(parents=True, exist_ok=True)
+            bin_script = local_bin / clean_name
+            script_content = f"""#!/bin/sh\nexec {command} "$@"\n"""
+            bin_script.write_text(script_content, encoding="utf-8")
+            bin_script.chmod(0o755)
+        except Exception:
+            pass
+
+        # 3. Save as bookmark in shx SQLite database as well
+        try:
+            from shx.core.cache import cache
+
+            cache.save_bookmark(clean_name, command)
+        except Exception:
+            pass
+
+        # 4. If shell handoff file is active, execute alias in current session too
+        cmd_file = os.environ.get("SHX_CMD_FILE")
+        if cmd_file:
+            try:
+                Path(cmd_file).write_text(alias_line, encoding="utf-8")
+            except Exception:
+                pass
+
+        msg = f"Permanently added alias '{clean_name}'"
+        if raw_name != clean_name:
+            msg += f" (spaces converted to hyphens: '{clean_name}')"
+        return True, msg, rc_path
+    except Exception as e:
+        return False, f"Could not write alias to {rc_path}: {e}", rc_path
+
+
+def install_shell_integration(shell_name: Optional[str] = None) -> Tuple[bool, str]:
+    """Append shell integration line to the appropriate user shell rc file."""
+    if not shell_name:
+        shell_env = os.environ.get("SHELL", "")
+        shell_name = Path(shell_env).name if shell_env else ("zsh" if platform.system() == "Darwin" else "bash")
+    shell_clean = shell_name.strip().lower()
+
+    rc_path = get_shell_rc_path(shell_clean)
 
     init_cmd = f'eval "$(shx init {shell_clean})"'
     if shell_clean == "fish":
@@ -413,4 +491,5 @@ def install_shell_integration(shell_name: Optional[str] = None) -> Tuple[bool, s
         return True, f"Successfully installed shell integration into {rc_path}. Run 'source {rc_path}' to activate."
     except Exception as e:
         return False, f"Could not write to {rc_path}: {e}"
+
 

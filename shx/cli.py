@@ -33,6 +33,7 @@ from shx.core.executor import (
     install_shell_integration,
     get_last_error_context,
     is_shx_command,
+    add_shell_alias,
 )
 from shx.llm.client import LLMClient, LLMError, FlagExplanation, CommandSuggestion
 from shx.ui.console import (
@@ -222,6 +223,22 @@ def _handle_run_query(query: str):
             sim_report = simulate_command(cmd)
             render_simulation_report(sim_report)
 
+        elif action in ("al", "alias"):
+            alias_name = Prompt.ask("[bold cyan]Enter alias name[/bold cyan]").strip()
+            if not alias_name:
+                console.print("[yellow]Alias creation cancelled (empty name).[/yellow]")
+                continue
+            success, msg, rc_path = add_shell_alias(alias_name, cmd)
+            if success:
+                console.print(f"\n[bold green]✔ {msg}[/bold green]")
+                console.print(
+                    f"[bold yellow]👉 To use it right now in this open terminal tab, run:[/bold yellow]\n"
+                    f"   [bold green]source {rc_path}[/bold green]\n"
+                    f"   (In any new terminal tab, [bold cyan]{escape(alias_name)}[/bold cyan] works automatically!)\n"
+                )
+            else:
+                console.print(f"[bold red]Error: {msg}[/bold red]\n")
+
         elif action in ("c", "copy"):
             success = copy_to_clipboard(cmd)
             if success:
@@ -260,7 +277,7 @@ def _handle_run_query(query: str):
             sys.exit(0)
         else:
             console.print(
-                f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [S]imulate, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]"
+                f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [S]imulate, [Al]ias, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]"
             )
 
 
@@ -429,6 +446,22 @@ def _handle_fix(
             sim_report = simulate_command(cmd)
             render_simulation_report(sim_report)
 
+        elif action in ("al", "alias"):
+            alias_name = Prompt.ask("[bold cyan]Enter alias name[/bold cyan]").strip()
+            if not alias_name:
+                console.print("[yellow]Alias creation cancelled (empty name).[/yellow]")
+                continue
+            success, msg, rc_path = add_shell_alias(alias_name, cmd)
+            if success:
+                console.print(f"\n[bold green]✔ {msg}[/bold green]")
+                console.print(
+                    f"[bold yellow]👉 To use it right now in this open terminal tab, run:[/bold yellow]\n"
+                    f"   [bold green]source {rc_path}[/bold green]\n"
+                    f"   (In any new terminal tab, [bold cyan]{escape(alias_name)}[/bold cyan] works automatically!)\n"
+                )
+            else:
+                console.print(f"[bold red]Error: {msg}[/bold red]\n")
+
         elif action in ("c", "copy"):
             success = copy_to_clipboard(cmd)
             if success:
@@ -467,7 +500,7 @@ def _handle_fix(
             sys.exit(0)
         else:
             console.print(
-                f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [S]imulate, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]"
+                f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [S]imulate, [Al]ias, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]"
             )
 
 
@@ -573,6 +606,33 @@ def cache_command(
     console.print(f"  [bold]Total Cache Hits:[/bold] [green]{st['total_cache_hits']}[/green] (0 tokens used)")
     console.print(f"  [bold]Saved Bookmarks:[/bold] [cyan]{st['bookmarks_count']}[/cyan]")
     console.print()
+
+
+@app.command("alias")
+def make_alias_command(
+    name: str = typer.Argument(..., help="Name of the shell alias to create (e.g. my-docker-clean)"),
+    command: Optional[List[str]] = typer.Argument(None, help="Command to alias (defaults to last executed command)"),
+):
+    """Permanently add a shell alias to ~/.zshrc or ~/.bashrc."""
+    cmd_text = " ".join(command).strip() if command else None
+    if not cmd_text:
+        cmd_text = get_last_history_command()
+        if not cmd_text:
+            console.print("[bold red]No command specified and no prior command found in shx history.[/bold red]")
+            console.print("Usage: [bold green]shx alias <name> \"command\"[/bold green]")
+            raise typer.Exit(1)
+
+    success, msg, rc_path = add_shell_alias(name, cmd_text)
+    if success:
+        console.print(f"\n[bold green]✔ {msg}[/bold green]")
+        console.print(
+            f"[bold yellow]👉 To use it right now in this open terminal tab, run:[/bold yellow]\n"
+            f"   [bold green]source {rc_path}[/bold green]\n"
+            f"   (In any new terminal tab, [bold cyan]{escape(name)}[/bold cyan] works automatically!)\n"
+        )
+    else:
+        console.print(f"[bold red]Error: {msg}[/bold red]")
+        raise typer.Exit(1)
 
 
 @app.command("explain", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
@@ -818,6 +878,7 @@ def main():
         "save",
         "bookmarks",
         "cache",
+        "alias",
         "--help",
         "-h",
         "--version",

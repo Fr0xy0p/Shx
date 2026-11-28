@@ -21,28 +21,32 @@
    - Automatically bookmarks your last executed command or saves custom commands directly.
    - Instant zero-latency recall via `shx run <alias>` or `shx <alias>`.
 
-4. **"Blast Radius" Dry-Run Simulator (`[S]imulate`)**:
+4. **One-Click Native Shell Alias (`[Al]ias` & `shx alias`)**:
+   - Save any synthesized command permanently as a native shell alias in `~/.zshrc` or `~/.bashrc`.
+   - Run it directly anywhere in your terminal forever without even typing `shx`!
+
+5. **"Blast Radius" Dry-Run Simulator (`[S]imulate`)**:
    - Preview destructive commands before touching anything on disk or in memory.
    - **`find ... -delete` / `-exec rm`**: safely inspects and lists all matching files before deletion.
    - **`pkill` / `killall`**: queries live processes via `pgrep` to display matching PIDs and process names.
    - **`rm` / `rm -rf`**: expands file globs, measures recursive directory sizes, and detects critical system files.
    - **`git clean`**: dry-runs `git clean -n -d` to report untracked files before deletion.
 
-5. **AST-Based Safety Guardrails (`bashlex`)**:
+6. **AST-Based Safety Guardrails (`bashlex`)**:
    - Parses commands into an Abstract Syntax Tree (AST) before execution.
    - Blocks **Critical** threats (e.g., `rm -rf /`, `rm -rf /*`, `:(){ :|:& };:`, raw disk writes like `dd of=/dev/sda`, `chmod -R 777 /var`).
    - Warns on **Dangerous** patterns (e.g., `curl ... | bash`, `git reset --hard`, `sudo`, `kill -9`).
 
-6. **Auto-Repair Failed Commands (`shx fix` / `shx !`)**:
+7. **Auto-Repair Failed Commands (`shx fix` / `shx !`)**:
    - Instantly diagnoses terminal failures (git conflicts, permission issues, port conflicts, syntax errors).
    - Shell hook auto-captures the last failed command, exit code, and terminal error context.
    - Synthesizes and pre-validates the exact fix before interactive execution.
 
-7. **Cryptic Flags Explainer**:
+8. **Cryptic Flags Explainer**:
    - High-speed offline knowledge base for notoriously cryptic Unix utilities: `tar`, `find`, `rsync`, `chmod`, `curl`, `awk`, `sed`, `grep`, `xargs`, `lsof`, `ps`.
    - AI-powered deep explainer for complex shell pipelines and terminal error messages.
 
-8. **Seamless Shell Integration**:
+9. **Seamless Shell Integration**:
    - One-click setup (`shx setup` or `eval "$(shx init zsh)"`).
    - Enables seamless child-to-parent directory navigation (`cd`) and environment changes (`export`).
 
@@ -191,13 +195,14 @@ export OPENAI_API_KEY="sk-..."
 Whenever `shx` synthesizes or fixes a command, it displays a command card with safety badges, flag explanations, and an interactive prompt:
 
 ```text
-[E]xecute | [S]imulate | [C]opy | [Ex]plain | [M]odify | [A]bort (default: Execute): 
+[E]xecute | [S]imulate | [Al]ias | [C]opy | [Ex]plain | [M]odify | [A]bort (default: Execute): 
 ```
 
 | Action | Key | Description |
 | :--- | :---: | :--- |
 | **Execute** | `E` / Enter | Runs the command immediately (or delegates `cd` to parent shell). |
 | **Simulate** | `S` | Calculates the non-destructive **Blast Radius** without touching files or processes. |
+| **Alias** | `Al` / `alias` | Appends a permanent native alias directly to `~/.zshrc` or `~/.bashrc`. |
 | **Copy** | `C` | Copies the synthesized command to your system clipboard. |
 | **Explain** | `Ex` / `X` | Renders a deep breakdown of cryptic flags and shell pipelines. |
 | **Modify** | `M` | Allows you to edit the command in-place before execution. |
@@ -253,7 +258,32 @@ shx video-compress
 shx bookmarks
 ```
 
-### 4. "Blast Radius" Dry-Run Simulator (`[S]imulate`)
+### 4. One-Click Native Shell Alias (`[Al]ias` & `shx alias`)
+Turn any synthesized command into a permanent native command in your shell without manually opening `~/.zshrc` or `~/.bashrc`:
+
+**Method A: Save directly from the command card**
+```text
+[E]xecute | [S]imulate | [Al]ias | [C]opy | [Ex]plain | [M]odify | [A]bort: al
+Enter alias name: my-docker-clean
+✔ Permanently added alias 'my-docker-clean' to ~/.zshrc
+```
+
+**Method B: Create native aliases via CLI**
+```bash
+# Alias an explicit command
+shx alias dclean "docker system prune -af --volumes"
+
+# Or alias your last executed command
+shx alias dclean
+```
+
+Now, in any terminal tab, simply run:
+```bash
+my-docker-clean
+```
+It runs directly at your native shell prompt like a built-in terminal utility.
+
+### 5. "Blast Radius" Dry-Run Simulator (`[S]imulate`)
 When commands involve `rm`, `find -delete`, `pkill`, `git clean`, or `chmod -R`, press **`S`** at the prompt to inspect what will be affected before execution:
 
 ```text
@@ -278,7 +308,7 @@ Target Command: find . -name "*.bak" -delete
 - **`rm ...` / `rm -rf`**: expands glob patterns, calculates cumulative sizes, and detects system files.
 - **`git clean`**: dry-runs `git clean -n -d` to preview untracked files before deletion.
 
-### 5. Auto-Repair Failed Commands (`shx fix` / `shx !`)
+### 6. Auto-Repair Failed Commands (`shx fix` / `shx !`)
 Instantly diagnose terminal failures and generate verified fixes:
 ```bash
 # Auto-detect last failed command and error
@@ -295,7 +325,7 @@ shx fix -e "OSError: [Errno 48] Address already in use"
 npm run build 2>&1 | shx fix
 ```
 
-### 6. Audit Safety with AST Guardrails
+### 7. Audit Safety with AST Guardrails
 Audit any command to inspect risk scores, violations, and whether it would be blocked:
 ```bash
 # Critical threat check (blocked)
@@ -311,7 +341,7 @@ shx check "git reset --hard HEAD~1"
 shx check "ls -lh /var/log"
 ```
 
-### 7. Explain Cryptic Flags & Commands
+### 8. Explain Cryptic Flags & Commands
 ```bash
 # Explain flags (tar, rsync, find, etc.)
 shx explain "tar -xzvf archive.tar.gz -C /opt"
@@ -324,7 +354,7 @@ shx explain --last
 shx explain -e "Segmentation fault (core dumped)"
 ```
 
-### 8. System & Environment Info
+### 9. System & Environment Info
 Inspect detected OS, architecture, active shell, working directory, and git context:
 ```bash
 shx info

@@ -203,17 +203,17 @@ def prompt_action(report: RiskReport) -> str:
     """Display interactive action prompt with safe default behavior and unambiguous hotkeys."""
     if report.is_blocked:
         console.print("[bold red]This command is BLOCKED by safety guardrails due to critical risks.[/bold red]")
-        prompt_text = "[bold][S]imulate | [C]opy to clipboard | [Ex]plain | [A]bort[/bold] (default: Abort): "
-        allowed = {"s", "simulate", "sim", "c", "copy", "ex", "explain", "x", "a", "abort", "q", ""}
+        prompt_text = "[bold][S]imulate | [Al]ias | [C]opy to clipboard | [Ex]plain | [A]bort[/bold] (default: Abort): "
+        allowed = {"s", "simulate", "sim", "al", "alias", "c", "copy", "ex", "explain", "x", "a", "abort", "q", ""}
         default_action = "a"
     elif report.level == RiskLevel.DANGEROUS:
         console.print("[bold yellow]WARNING: High-risk command detected. Please verify before running.[/bold yellow]")
-        prompt_text = "[bold][E]xecute | [S]imulate | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Abort): "
-        allowed = {"e", "execute", "s", "simulate", "sim", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
+        prompt_text = "[bold][E]xecute | [S]imulate | [Al]ias | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Abort): "
+        allowed = {"e", "execute", "s", "simulate", "sim", "al", "alias", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
         default_action = "a"
     else:
-        prompt_text = "[bold][E]xecute | [S]imulate | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Execute): "
-        allowed = {"e", "execute", "s", "simulate", "sim", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
+        prompt_text = "[bold][E]xecute | [S]imulate | [Al]ias | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Execute): "
+        allowed = {"e", "execute", "s", "simulate", "sim", "al", "alias", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
         default_action = "e"
 
     try:

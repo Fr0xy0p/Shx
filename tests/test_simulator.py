@@ -208,3 +208,9 @@ def test_prompt_action_simulate_option(monkeypatch):
     monkeypatch.setattr(shx.ui.console, "input", lambda prompt: "sim")
     rep_blocked = RiskReport(command="rm -rf /", level=RiskLevel.CRITICAL, is_blocked=True)
     assert prompt_action(rep_blocked) == "sim"
+
+    monkeypatch.setattr(shx.ui.console, "input", lambda prompt: "al")
+    assert prompt_action(rep_safe) == "al"
+
+    monkeypatch.setattr(shx.ui.console, "input", lambda prompt: "alias")
+    assert prompt_action(rep_dang) == "alias"

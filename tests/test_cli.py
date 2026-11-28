@@ -290,3 +290,37 @@ def test_cli_run_simulate_action(tmp_path, monkeypatch):
     assert f2.exists()
 
 
+def test_cli_alias_command(tmp_path, monkeypatch):
+    mock_rc = tmp_path / ".zshrc"
+    monkeypatch.setenv("SHX_SHELL_RC_PATH", str(mock_rc))
+
+    res = runner.invoke(app, ["alias", "my-clean", "docker system prune -af"])
+    assert res.exit_code == 0
+    assert "Permanently added alias 'my-clean'" in res.stdout
+    assert "alias my-clean='docker system prune -af'" in mock_rc.read_text(encoding="utf-8")
+
+
+def test_cli_run_alias_prompt_action(tmp_path, monkeypatch):
+    from shx.llm.client import CommandSuggestion
+
+    mock_rc = tmp_path / ".zshrc"
+    monkeypatch.setenv("SHX_SHELL_RC_PATH", str(mock_rc))
+    monkeypatch.setenv("SHX_CACHE_PATH", str(tmp_path / "cache.sqlite"))
+
+    def fake_translate(*args, **kwargs):
+        return CommandSuggestion(
+            command="docker system prune -af --volumes",
+            summary="Clean docker",
+            flags_breakdown=[],
+        )
+
+    monkeypatch.setattr(LLMClient, "translate", fake_translate)
+
+    # User types 'al' (alias), enters alias name 'dclean', then 'a' (abort)
+    res = runner.invoke(app, ["run", "clean docker"], input="al\ndclean\na\n")
+    assert res.exit_code == 0
+    assert "Permanently added alias 'dclean'" in res.stdout
+    assert "alias dclean='docker system prune -af --volumes'" in mock_rc.read_text(encoding="utf-8")
+
+
+

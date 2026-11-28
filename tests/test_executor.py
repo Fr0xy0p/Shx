@@ -163,3 +163,58 @@ def test_install_shell_integration(tmp_path, monkeypatch):
     assert "already installed" in msg2
 
 
+def test_add_shell_alias(tmp_path, monkeypatch):
+    from shx.core.executor import add_shell_alias
+
+    mock_rc = tmp_path / "mock_zshrc"
+    monkeypatch.setenv("SHX_SHELL_RC_PATH", str(mock_rc))
+
+    success, msg, path = add_shell_alias("dclean", "docker system prune -af --volumes", "zsh")
+    assert success is True
+    assert "dclean" in msg
+    assert mock_rc.exists()
+
+    content = mock_rc.read_text(encoding="utf-8")
+    assert "alias dclean='docker system prune -af --volumes'" in content
+    assert "# Added by shx on" in content
+
+
+def test_add_shell_alias_escaping_and_validation(tmp_path, monkeypatch):
+    from shx.core.executor import add_shell_alias
+
+    mock_rc = tmp_path / "mock_zshrc"
+    monkeypatch.setenv("SHX_SHELL_RC_PATH", str(mock_rc))
+
+    # Single quote escaping
+    success, _, _ = add_shell_alias("say-hi", "echo 'hello world'", "zsh")
+    assert success is True
+    content = mock_rc.read_text(encoding="utf-8")
+    assert r"alias say-hi='echo '\''hello world'\'''" in content
+
+    # Spaces are automatically normalized into hyphens
+    success_spaces, msg_spaces, _ = add_shell_alias("my docker clean", "ls", "zsh")
+    assert success_spaces is True
+    assert "my-docker-clean" in msg_spaces
+
+    # Invalid alias names (special characters)
+    fail1, err1, _ = add_shell_alias("invalid!name", "ls", "zsh")
+    assert fail1 is False
+    assert "alphanumeric" in err1
+
+    fail2, err2, _ = add_shell_alias("foo;bar", "ls", "zsh")
+    assert fail2 is False
+    assert "alphanumeric" in err2
+
+
+def test_add_shell_alias_fish(tmp_path, monkeypatch):
+    from shx.core.executor import add_shell_alias
+
+    mock_fish = tmp_path / "config.fish"
+    monkeypatch.setenv("SHX_SHELL_RC_PATH", str(mock_fish))
+
+    success, _, _ = add_shell_alias("dclean", "docker system prune", "fish")
+    assert success is True
+    content = mock_fish.read_text(encoding="utf-8")
+    assert "alias dclean 'docker system prune'" in content
+
+
