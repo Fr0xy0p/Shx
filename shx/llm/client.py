@@ -38,7 +38,7 @@ class LLMClient:
     def __init__(self, config: Optional[ShxConfig] = None):
         self.config = config or load_config()
 
-    def translate(self, query: str, context: Dict[str, Any], max_tokens: int = 400) -> CommandSuggestion:
+    def translate(self, query: str, context: Dict[str, Any], max_tokens: int = 250) -> CommandSuggestion:
         """Translate natural language query into verified shell command JSON."""
         sys_prompt, user_msg = build_translation_prompt(query, context)
         provider = self.config.default_provider.lower()
@@ -73,7 +73,7 @@ class LLMClient:
         else:
             user_msg = f"Please explain this shell command in detail:\n```bash\n{command_or_output}\n```"
 
-        raw_text = self._generate_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg, max_tokens=700)
+        raw_text = self._generate_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg, max_tokens=500)
         return strip_reasoning_blocks(raw_text)
 
     def stream_explanation(self, command_or_output: str, is_error: bool = False) -> Generator[str, None, None]:
@@ -84,14 +84,14 @@ class LLMClient:
         else:
             user_msg = f"Please explain this shell command in detail:\n```bash\n{command_or_output}\n```"
 
-        yield from self._stream_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg)
+        yield from self._stream_completion(provider, SYSTEM_EXPLAINER_PROMPT, user_msg, max_tokens=500)
 
     def _generate_completion(
         self,
         provider: str,
         system_prompt: str,
         user_prompt: str,
-        max_tokens: int = 700,
+        max_tokens: int = 250,
     ) -> str:
         """Direct completion generation dispatch."""
         if provider == "gemini":
@@ -102,18 +102,24 @@ class LLMClient:
             supported = ", ".join(SUPPORTED_PROVIDERS)
             raise LLMError(f"Unsupported provider: '{provider}'. Supported: {supported}.")
 
-    def _stream_completion(self, provider: str, system_prompt: str, user_prompt: str) -> Generator[str, None, None]:
+    def _stream_completion(
+        self,
+        provider: str,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 500,
+    ) -> Generator[str, None, None]:
         """Streaming completion dispatch."""
         if provider == "gemini":
             yield from self._stream_gemini(system_prompt, user_prompt)
         elif provider in ("openai", "groq", "ollama"):
-            yield from self._stream_openai_compatible(provider, system_prompt, user_prompt)
+            yield from self._stream_openai_compatible(provider, system_prompt, user_prompt, max_tokens=max_tokens)
         else:
             supported = ", ".join(SUPPORTED_PROVIDERS)
             raise LLMError(f"Unsupported provider: '{provider}'. Supported: {supported}.")
 
     # ---- Google Gemini Provider ----
-    def _call_gemini(self, system_prompt: str, user_prompt: str, max_tokens: int = 700) -> str:
+    def _call_gemini(self, system_prompt: str, user_prompt: str, max_tokens: int = 250) -> str:
         api_key = self.config.get_api_key("gemini")
         if not api_key:
             raise LLMError(
@@ -187,7 +193,7 @@ class LLMClient:
         provider: str,
         system_prompt: str,
         user_prompt: str,
-        max_tokens: int = 700,
+        max_tokens: int = 250,
     ) -> str:
         client, model = self._get_openai_client(provider)
         try:
@@ -211,7 +217,7 @@ class LLMClient:
         provider: str,
         system_prompt: str,
         user_prompt: str,
-        max_tokens: int = 900,
+        max_tokens: int = 500,
     ) -> Generator[str, None, None]:
         client, model = self._get_openai_client(provider)
         try:

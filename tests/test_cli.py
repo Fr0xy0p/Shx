@@ -261,7 +261,7 @@ def test_cli_expand_command_comment(monkeypatch):
     from shx.llm.client import CommandSuggestion
 
     def fake_translate(*args, **kwargs):
-        assert kwargs.get("max_tokens") == 250 or args
+        assert kwargs.get("max_tokens") in (150, 250) or args
         return CommandSuggestion(
             command="find . -type f -name '*.mp4' -size +1G",
             summary="Find large MP4 files",

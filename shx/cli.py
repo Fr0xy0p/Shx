@@ -242,7 +242,7 @@ def _handle_expand_query(query: str):
     context = get_system_context()
 
     try:
-        suggestion = client.translate(clean_query, context, max_tokens=250)
+        suggestion = client.translate(clean_query, context, max_tokens=150)
         cmd = suggestion.command.strip()
         if not cmd:
             sys.exit(1)
