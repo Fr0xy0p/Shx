@@ -226,6 +226,38 @@ def _handle_run_query(query: str):
             console.print(f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]")
 
 
+def _handle_expand_query(query: str):
+    """Fast, non-interactive command translation for inline terminal hotkey expansion (Ctrl+X / Ctrl+Space)."""
+    clean_query = query.strip()
+    if clean_query.startswith("#"):
+        clean_query = clean_query.lstrip("#").strip()
+    elif clean_query.startswith("//"):
+        clean_query = clean_query.lstrip("/").strip()
+
+    if not clean_query:
+        sys.exit(0)
+
+    config = load_config()
+    client = LLMClient(config)
+    context = get_system_context()
+
+    try:
+        suggestion = client.translate(clean_query, context, max_tokens=250)
+        cmd = suggestion.command.strip()
+        if not cmd:
+            sys.exit(1)
+
+        report = guardrail.evaluate(cmd)
+        if config.strict_safety and report.is_blocked:
+            print(f"# BLOCKED by safety guardrails: {cmd}", file=sys.stderr)
+            sys.exit(1)
+
+        print(cmd, end="")
+        sys.exit(0)
+    except Exception:
+        sys.exit(1)
+
+
 def _handle_fix(
     target: Optional[List[str]] = None,
     last: bool = False,
@@ -450,6 +482,23 @@ def main_entry(
         console.print()
         console.print("Run [cyan]shx --help[/cyan] to see all available commands.")
         console.print()
+
+
+@app.command("expand", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
+def expand_command(
+    query: Optional[List[str]] = typer.Argument(None, help="Comment or natural language query to expand inline"),
+):
+    """Fast, non-interactive query-to-command expansion for shell inline hotkey (Ctrl+X / Ctrl+Space)."""
+    text = ""
+    if query:
+        text = " ".join(query).strip()
+    elif not sys.stdin.isatty():
+        try:
+            text = sys.stdin.read().strip()
+        except Exception:
+            pass
+
+    _handle_expand_query(text)
 
 
 @app.command("fix", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
@@ -704,6 +753,7 @@ def main():
     known_commands = {
         "run",
         "fix",
+        "expand",
         "explain",
         "check",
         "config",

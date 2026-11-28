@@ -38,12 +38,12 @@ class LLMClient:
     def __init__(self, config: Optional[ShxConfig] = None):
         self.config = config or load_config()
 
-    def translate(self, query: str, context: Dict[str, Any]) -> CommandSuggestion:
+    def translate(self, query: str, context: Dict[str, Any], max_tokens: int = 400) -> CommandSuggestion:
         """Translate natural language query into verified shell command JSON."""
         sys_prompt, user_msg = build_translation_prompt(query, context)
         provider = self.config.default_provider.lower()
 
-        raw_text = self._generate_completion(provider, sys_prompt, user_msg, max_tokens=400)
+        raw_text = self._generate_completion(provider, sys_prompt, user_msg, max_tokens=max_tokens)
         cleaned_text = strip_reasoning_blocks(raw_text)
         return self._parse_suggestion_json(cleaned_text)
 

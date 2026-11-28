@@ -83,16 +83,22 @@ def test_get_shell_init_script():
     assert "SHX_CMD_FILE" in zsh_script
     assert "SHX_LAST_COMMAND" in zsh_script
     assert 'eval "$cmd"' in zsh_script
+    assert "_shx_inline_expand" in zsh_script
+    assert "bindkey" in zsh_script
 
     bash_script = get_shell_init_script("bash")
     assert "shx()" in bash_script
     assert "history -s" in bash_script
     assert "SHX_LAST_COMMAND" in bash_script
+    assert "_shx_inline_expand" in bash_script
+    assert "bind -x" in bash_script
 
     fish_script = get_shell_init_script("fish")
     assert "function shx" in fish_script
     assert 'eval "$cmd"' in fish_script
     assert "SHX_LAST_COMMAND" in fish_script
+    assert "_shx_inline_expand" in fish_script
+    assert "bind \\cx" in fish_script
 
 
 def test_get_last_error_context(tmp_path, monkeypatch):
