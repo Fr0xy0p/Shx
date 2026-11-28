@@ -5,6 +5,7 @@ from shx.ui.console import (
     render_command_card,
     render_safety_report,
     render_markdown_explanation,
+    render_simulation_report,
     prompt_action,
     get_risk_badge,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "render_command_card",
     "render_safety_report",
     "render_markdown_explanation",
+    "render_simulation_report",
     "prompt_action",
     "get_risk_badge",
 ]

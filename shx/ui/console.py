@@ -10,6 +10,7 @@ from rich.text import Text
 from rich.markdown import Markdown
 
 from shx.core.safety.rules import RiskLevel, RiskReport
+from shx.core.simulator import SimulationReport, format_size
 from shx.llm.client import FlagExplanation
 
 console = Console()
@@ -127,21 +128,92 @@ def render_markdown_explanation(markdown_text: str) -> None:
     console.print()
 
 
+def render_simulation_report(report: SimulationReport) -> None:
+    """Render Blast Radius dry-run simulation table and summary panel."""
+    console.print()
+    console.print(
+        f"[bold magenta]▶ Blast Radius Dry-Run Simulation[/bold magenta] [dim]({escape(report.strategy)})[/dim]"
+    )
+    console.print(f"[bold]Target Command:[/bold] [italic cyan]{escape(report.command)}[/italic cyan]")
+
+    if report.items:
+        table = Table(
+            title=f"[bold]Affected Items ({report.total_count} total)[/bold]",
+            border_style="magenta",
+            expand=True,
+        )
+        target_header = "Target Path" if report.target_category == "files" else "Process / PID"
+        table.add_column(target_header, style="cyan", overflow="fold")
+        table.add_column("Type", style="yellow", width=12)
+        table.add_column("Size", justify="right", width=12)
+        table.add_column("Status / Alert", justify="center", width=18)
+
+        max_display = 15
+        for item in report.items[:max_display]:
+            if item.is_system:
+                status_text = (
+                    "[bold red]SYSTEM FILE[/bold red]"
+                    if report.target_category == "files"
+                    else "[bold red]SYSTEM PROCESS[/bold red]"
+                )
+            elif item.item_type == "missing":
+                status_text = "[dim]Not Found[/dim]"
+            else:
+                status_text = "[green]Safe to Touch[/green]"
+
+            size_str = format_size(item.size_bytes) if item.size_bytes > 0 else "-"
+            table.add_row(
+                escape(item.target),
+                escape(item.item_type.capitalize()),
+                size_str,
+                status_text,
+            )
+
+        if len(report.items) > max_display:
+            remaining = len(report.items) - max_display
+            table.add_row(
+                f"[dim]... and {remaining} more items[/dim]",
+                "[dim]...[/dim]",
+                "[dim]...[/dim]",
+                "[dim]...[/dim]",
+            )
+
+        console.print(table)
+    else:
+        console.print("\n[green]✔ Blast radius is 0: No target files or processes match this command.[/green]")
+
+    # Summary Panel
+    summary_color = "red" if report.system_count > 0 else "green"
+    summary_text = f"[bold]Blast Radius:[/bold] {escape(report.summary_message)}"
+    if report.system_count > 0:
+        summary_text += (
+            f"\n[bold red]⚠ CAUTION: {report.system_count} critical system item(s) detected in blast radius![/bold red]"
+        )
+
+    console.print()
+    console.print(Panel(summary_text, border_style=summary_color, expand=True))
+
+    if report.error_message:
+        console.print(f"[yellow]Notice: {escape(report.error_message)}[/yellow]")
+
+    console.print()
+
+
 def prompt_action(report: RiskReport) -> str:
     """Display interactive action prompt with safe default behavior and unambiguous hotkeys."""
     if report.is_blocked:
         console.print("[bold red]This command is BLOCKED by safety guardrails due to critical risks.[/bold red]")
-        prompt_text = "[bold][C]opy to clipboard | [Ex]plain | [A]bort[/bold] (default: Abort): "
-        allowed = {"c", "copy", "ex", "explain", "x", "a", "abort", "q", ""}
+        prompt_text = "[bold][S]imulate | [C]opy to clipboard | [Ex]plain | [A]bort[/bold] (default: Abort): "
+        allowed = {"s", "simulate", "sim", "c", "copy", "ex", "explain", "x", "a", "abort", "q", ""}
         default_action = "a"
     elif report.level == RiskLevel.DANGEROUS:
         console.print("[bold yellow]WARNING: High-risk command detected. Please verify before running.[/bold yellow]")
-        prompt_text = "[bold][E]xecute | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Abort): "
-        allowed = {"e", "execute", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
+        prompt_text = "[bold][E]xecute | [S]imulate | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Abort): "
+        allowed = {"e", "execute", "s", "simulate", "sim", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
         default_action = "a"
     else:
-        prompt_text = "[bold][E]xecute | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Execute): "
-        allowed = {"e", "execute", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
+        prompt_text = "[bold][E]xecute | [S]imulate | [C]opy | [Ex]plain | [M]odify | [A]bort[/bold] (default: Execute): "
+        allowed = {"e", "execute", "s", "simulate", "sim", "c", "copy", "ex", "explain", "x", "m", "modify", "a", "abort", "q", ""}
         default_action = "e"
 
     try:

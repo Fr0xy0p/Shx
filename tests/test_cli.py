@@ -256,3 +256,37 @@ def test_cli_main_bang_shortcut(monkeypatch):
         main()
     assert called is True
 
+
+def test_cli_run_simulate_action(tmp_path, monkeypatch):
+    from shx.llm.client import CommandSuggestion
+
+    cache_db = tmp_path / "cache.sqlite"
+    monkeypatch.setenv("SHX_CACHE_PATH", str(cache_db))
+
+    f1 = tmp_path / "cache1.tmp"
+    f2 = tmp_path / "cache2.tmp"
+    f1.write_text("test1")
+    f2.write_text("test2")
+
+    def fake_translate(*args, **kwargs):
+        return CommandSuggestion(
+            command=f"rm {f1} {f2}",
+            summary="Delete temporary cache files",
+            flags_breakdown=[],
+        )
+
+    monkeypatch.setattr(LLMClient, "translate", fake_translate)
+
+    # Input 's' (simulate) followed by 'a' (abort)
+    res = runner.invoke(app, ["run", "delete cache"], input="s\na\n")
+    assert res.exit_code == 0
+    assert "Blast Radius Dry-Run Simulation" in res.stdout
+    assert "cache1.tmp" in res.stdout
+    assert "cache2.tmp" in res.stdout
+    assert "Affects: 2 files" in res.stdout
+
+    # Verify dry-run safety
+    assert f1.exists()
+    assert f2.exists()
+
+

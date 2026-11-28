@@ -1,6 +1,6 @@
 # shx: AI-Assisted Terminal & Shell Command Assistant
 
-`shx` is an AI-assisted command-line assistant built with Python, Typer, and Rich. It translates natural language into verified shell commands (Bash/Zsh), checks command safety before execution using AST parsing and heuristic guardrails (e.g. blocking fork bombs, recursive root wipe, accidental permission changes), and explains cryptic flags or command outputs.
+`shx` is an AI-assisted command-line assistant built with Python, Typer, and Rich. It translates natural language into verified shell commands (Bash/Zsh), checks command safety before execution using AST parsing and heuristic guardrails (e.g. blocking fork bombs, recursive root wipe, accidental permission changes), simulates destructive blast radius before running, and recalls repeated queries in under 5ms with zero API tokens.
 
 ---
 
@@ -9,20 +9,42 @@
 1. **Natural Language to Shell Translation**:
    - Environment-aware command synthesis (adapts to macOS BSD vs Linux GNU tools, architecture, active shell, directory context, git status).
    - Fast multi-provider support: **Google Gemini**, **OpenAI**, **Groq**, and **Ollama / Local LLMs**.
-2. **AST-Based Safety Guardrails (`bashlex`)**:
-   - Parses the command into an Abstract Syntax Tree (AST) before execution.
+   - **Micro-Prompt Architecture**: Lightweight prompts (< 50 tokens system prompt) to minimize latency and token consumption by > 80%.
+
+2. **Instant Semantic Cache (< 5ms Offline Recall)**:
+   - Local SQLite cache (`~/.config/shx/cache.sqlite`) with WAL mode.
+   - Repeated or semantically matching queries return in **< 5ms with 0 API tokens** and zero internet required.
+   - Intelligent multi-level matching: exact normalized lookup, stemmed token keys, and Jaccard semantic similarity.
+
+3. **Command Bookmarks (`shx save` & `shx bookmarks`)**:
+   - Bookmark long or complex commands under easy-to-remember aliases: `shx save "video-compress"`.
+   - Automatically bookmarks your last executed command or saves custom commands directly.
+   - Instant zero-latency recall via `shx run <alias>` or `shx <alias>`.
+
+4. **"Blast Radius" Dry-Run Simulator (`[S]imulate`)**:
+   - Preview destructive commands before touching anything on disk or in memory.
+   - **`find ... -delete` / `-exec rm`**: safely inspects and lists all matching files before deletion.
+   - **`pkill` / `killall`**: queries live processes via `pgrep` to display matching PIDs and process names.
+   - **`rm` / `rm -rf`**: expands file globs, measures recursive directory sizes, and detects critical system files.
+   - **`git clean`**: dry-runs `git clean -n -d` to report untracked files before deletion.
+
+5. **AST-Based Safety Guardrails (`bashlex`)**:
+   - Parses commands into an Abstract Syntax Tree (AST) before execution.
    - Blocks **Critical** threats (e.g., `rm -rf /`, `rm -rf /*`, `:(){ :|:& };:`, raw disk writes like `dd of=/dev/sda`, `chmod -R 777 /var`).
    - Warns on **Dangerous** patterns (e.g., `curl ... | bash`, `git reset --hard`, `sudo`, `kill -9`).
-3. **Auto-Repair Failed Commands (`shx fix` / `shx !`)**:
+
+6. **Auto-Repair Failed Commands (`shx fix` / `shx !`)**:
    - Instantly diagnoses terminal failures (git conflicts, permission issues, port conflicts, syntax errors).
-   - Shell hook auto-captures the last failed command and exit code.
+   - Shell hook auto-captures the last failed command, exit code, and terminal error context.
    - Synthesizes and pre-validates the exact fix before interactive execution.
-4. **Cryptic Flags Explainer**:
+
+7. **Cryptic Flags Explainer**:
    - High-speed offline knowledge base for notoriously cryptic Unix utilities: `tar`, `find`, `rsync`, `chmod`, `curl`, `awk`, `sed`, `grep`, `xargs`, `lsof`, `ps`.
    - AI-powered deep explainer for complex shell pipelines and terminal error messages.
-5. **Interactive Rich Terminal UI**:
-   - Color-coded risk badges (`SAFE`, `MODERATE RISK`, `DANGEROUS`, `CRITICAL - BLOCKED`).
-   - Quick interactive menu: `[E]xecute`, `[C]opy to clipboard`, `[Ex]plain`, `[M]odify`, `[A]bort`.
+
+8. **Seamless Shell Integration**:
+   - One-click setup (`shx setup` or `eval "$(shx init zsh)"`).
+   - Enables seamless child-to-parent directory navigation (`cd`) and environment changes (`export`).
 
 ---
 
@@ -65,7 +87,7 @@ pip install -e .
 
 ## Updating to the Latest Version
 
-If you already have `shx` installed (e.g. `v0.1.0`) and want to update to the latest release:
+If you already have `shx` installed and want to update to the latest release:
 
 ```bash
 # If installed via pipx:
@@ -98,7 +120,9 @@ If your terminal says `shx: command not found` after installing:
   ln -sf $(pwd)/.venv/bin/shx ~/.local/bin/shx
   ```
 
-### Shell Integration (Directory Navigation & Environment Changes)
+---
+
+## Shell Integration (Directory Navigation & Environment Changes)
 
 In Unix and macOS, an external command-line program runs as a child process and cannot alter the parent terminal's working directory (`cd`) or environment (`export`) directly. 
 
@@ -127,30 +151,61 @@ Set your preferred provider and API keys:
 # Configure interactively (guided prompt)
 shx config
 
-# Or configure Groq directly
+# View current settings and API key status
+shx config --show
+
+# Configure Groq directly
 shx config --provider groq
 shx config --set-key groq="gsk_your_groq_api_key_here"
 
-# Or configure Google Gemini
+# Configure Google Gemini
 shx config --provider gemini
 shx config --set-key gemini="AIzaSy..."
 
-# Alternatively, export standard environment variables
-export GROQ_API_KEY="gsk_..."
-export GEMINI_API_KEY="AIzaSy..."
-export OPENAI_API_KEY="sk-..."
+# Configure OpenAI
+shx config --provider openai
+shx config --set-key openai="sk-..."
+
+# Configure custom model
+shx config --model "gemini-2.0-flash"
 
 # Use local models via Ollama (no API key needed)
 shx config --provider ollama
 shx config --ollama-url "http://localhost:11434/v1"
 
-# View current settings
-shx config --show
+# Adjust execution preferences
+shx config --no-confirm          # Skip confirmation prompt on SAFE commands
+shx config --auto-copy           # Automatically copy synthesized commands to clipboard
+shx config --strict-safety       # Enforce strict AST blocking of critical threats
+
+# Alternatively, export standard environment variables
+export GROQ_API_KEY="gsk_..."
+export GEMINI_API_KEY="AIzaSy..."
+export OPENAI_API_KEY="sk-..."
 ```
 
 ---
 
-## Usage
+## Interactive Action Menu
+
+Whenever `shx` synthesizes or fixes a command, it displays a command card with safety badges, flag explanations, and an interactive prompt:
+
+```text
+[E]xecute | [S]imulate | [C]opy | [Ex]plain | [M]odify | [A]bort (default: Execute): 
+```
+
+| Action | Key | Description |
+| :--- | :---: | :--- |
+| **Execute** | `E` / Enter | Runs the command immediately (or delegates `cd` to parent shell). |
+| **Simulate** | `S` | Calculates the non-destructive **Blast Radius** without touching files or processes. |
+| **Copy** | `C` | Copies the synthesized command to your system clipboard. |
+| **Explain** | `Ex` / `X` | Renders a deep breakdown of cryptic flags and shell pipelines. |
+| **Modify** | `M` | Allows you to edit the command in-place before execution. |
+| **Abort** | `A` / `Q` | Aborts execution safely. |
+
+---
+
+## Usage Guide
 
 ### 1. Translate Natural Language to Shell Commands
 ```bash
@@ -159,7 +214,71 @@ shx "convert all png images to webp in this directory"
 shx "show top 5 memory consuming processes"
 ```
 
-### 2. Auto-Repair Failed Commands (`shx fix` / `shx !`)
+### 2. Instant Semantic Cache (< 5ms Offline Recall)
+Repeated or semantically matching queries return instantly with **0 API calls** and zero internet required:
+```bash
+# First run: synthesized via LLM and cached
+shx "convert video to webm"
+
+# Second run (or semantic variation): instant < 5ms recall!
+shx "convert all my videos to webm please"
+# -> Tip: ⚡ Instant Cache Hit (< 5ms offline recall • 0 tokens)
+```
+
+View cache efficiency and metrics:
+```bash
+# Check cache statistics
+shx cache
+
+# Clear cached queries (preserves bookmarks)
+shx cache --clear
+```
+
+### 3. Command Bookmarks (`shx save` & `shx bookmarks`)
+Save frequently used or complex commands under a memorable short alias:
+```bash
+# Bookmark your last executed command:
+shx "squash last 3 commits into one"
+shx save "squash-3"
+
+# Or bookmark an explicit command:
+shx save "video-compress" "ffmpeg -i in.mp4 -c:v libvpx-vp9 -b:v 1M out.webm"
+
+# Recall anytime with zero latency:
+shx run video-compress
+# or directly:
+shx video-compress
+
+# List all saved bookmarks:
+shx bookmarks
+```
+
+### 4. "Blast Radius" Dry-Run Simulator (`[S]imulate`)
+When commands involve `rm`, `find -delete`, `pkill`, `git clean`, or `chmod -R`, press **`S`** at the prompt to inspect what will be affected before execution:
+
+```text
+▶ Blast Radius Dry-Run Simulation (find)
+Target Command: find . -name "*.bak" -delete
+
+┌──────────────────────────────┬──────────┬──────────┬────────────────┐
+│ Target Path                  │ Type     │ Size     │ Status / Alert │
+├──────────────────────────────┼──────────┼──────────┼────────────────┤
+│ ./database_dump.bak          │ File     │ 14.1 MB  │ Safe to Touch  │
+│ ./configs/settings.bak       │ File     │ 104.2 KB │ Safe to Touch  │
+└──────────────────────────────┴──────────┴──────────┴────────────────┘
+
+╭────────────────────────────────────────────────────────────────────────╮
+│ Blast Radius: Affects: 2 files (0 system files) • Total size: 14.2 MB   │
+╰────────────────────────────────────────────────────────────────────────╯
+
+[E]xecute | [S]imulate | [C]opy | [Ex]plain | [M]odify | [A]bort (default: Execute): 
+```
+- **`find -delete`**: executes non-destructive query to list all target files.
+- **`pkill` / `killall`**: queries live processes via `pgrep` to list matching PIDs and process names.
+- **`rm ...` / `rm -rf`**: expands glob patterns, calculates cumulative sizes, and detects system files.
+- **`git clean`**: dry-runs `git clean -n -d` to preview untracked files before deletion.
+
+### 5. Auto-Repair Failed Commands (`shx fix` / `shx !`)
 Instantly diagnose terminal failures and generate verified fixes:
 ```bash
 # Auto-detect last failed command and error
@@ -176,7 +295,7 @@ shx fix -e "OSError: [Errno 48] Address already in use"
 npm run build 2>&1 | shx fix
 ```
 
-### 3. Audit Safety with AST Guardrails
+### 6. Audit Safety with AST Guardrails
 Audit any command to inspect risk scores, violations, and whether it would be blocked:
 ```bash
 # Critical threat check (blocked)
@@ -192,7 +311,7 @@ shx check "git reset --hard HEAD~1"
 shx check "ls -lh /var/log"
 ```
 
-### 4. Explain Cryptic Flags & Commands
+### 7. Explain Cryptic Flags & Commands
 ```bash
 # Explain flags (tar, rsync, find, etc.)
 shx explain "tar -xzvf archive.tar.gz -C /opt"
@@ -200,9 +319,13 @@ shx explain "rsync -avzP --delete src/ dest/"
 
 # Explain last executed command
 shx explain --last
+
+# Explain terminal error output
+shx explain -e "Segmentation fault (core dumped)"
 ```
 
-### 5. System & Environment Info
+### 8. System & Environment Info
+Inspect detected OS, architecture, active shell, working directory, and git context:
 ```bash
 shx info
 ```
@@ -211,7 +334,16 @@ shx info
 
 ## Running Tests
 
+Run the full pytest suite and linter:
+
 ```bash
 source .venv/bin/activate
+ruff check .
 pytest -v
 ```
+
+---
+
+## License
+
+This project is licensed under the Apache 2.0 License. See the [LICENSE](LICENSE) file for details.

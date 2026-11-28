@@ -21,6 +21,8 @@ from shx.core.context import get_system_context
 from shx.core.safety.guardrail import SafetyGuardrail
 from shx.core.safety.rules import RiskLevel
 from shx.core.explainer import explain_local_command
+from shx.core.simulator import simulate_command
+from shx.core.cache import cache
 from shx.core.executor import (
     execute_command_interactive,
     copy_to_clipboard,
@@ -32,12 +34,13 @@ from shx.core.executor import (
     get_last_error_context,
     is_shx_command,
 )
-from shx.llm.client import LLMClient, LLMError, FlagExplanation
+from shx.llm.client import LLMClient, LLMError, FlagExplanation, CommandSuggestion
 from shx.ui.console import (
     console,
     render_command_card,
     render_safety_report,
     render_markdown_explanation,
+    render_simulation_report,
     prompt_action,
 )
 
@@ -59,22 +62,51 @@ def version_callback(value: bool):
 
 def _handle_run_query(query: str):
     """Core translation, guardrail verification, and interactive execution flow."""
-    config = load_config()
-    client = LLMClient(config)
-    context = get_system_context()
+    clean_query = query.strip()
+    if not clean_query:
+        console.print("[yellow]Please provide a command request or bookmark alias.[/yellow]")
+        sys.exit(1)
 
-    try:
-        with console.status(f"[bold cyan]Translating request via {config.default_provider}...[/bold cyan]", spinner="dots"):
-            suggestion = client.translate(query, context)
-    except KeyboardInterrupt:
-        console.print("\n[dim]Aborted translation.[/dim]")
-        sys.exit(130)
-    except LLMError as e:
-        console.print(f"\n[bold red]LLM Error:[/bold red] {escape(str(e))}")
-        sys.exit(1)
-    except Exception as e:
-        console.print(f"\n[bold red]Unexpected error:[/bold red] {escape(str(e))}")
-        sys.exit(1)
+    config = load_config()
+    suggestion: Optional[CommandSuggestion] = None
+
+    # 1. Check if query matches a saved bookmark alias (e.g. `video-compress`)
+    bookmark = cache.get_bookmark(clean_query)
+    if bookmark:
+        suggestion = CommandSuggestion(
+            command=bookmark.command,
+            summary=bookmark.summary or f"Bookmark '{bookmark.alias}'",
+            flags_breakdown=[],
+            notes=f"⚡ Bookmark Recall ('{bookmark.alias}') • 0 tokens",
+        )
+
+    # 2. Check instant semantic cache (< 5ms offline recall)
+    if not suggestion:
+        suggestion = cache.get(clean_query)
+
+    # 3. If cache miss, invoke LLM client
+    if not suggestion:
+        client = LLMClient(config)
+        context = get_system_context()
+        try:
+            with console.status(
+                f"[bold cyan]Translating request via {config.default_provider}...[/bold cyan]",
+                spinner="dots",
+            ):
+                suggestion = client.translate(clean_query, context)
+        except KeyboardInterrupt:
+            console.print("\n[dim]Aborted translation.[/dim]")
+            sys.exit(130)
+        except LLMError as e:
+            console.print(f"\n[bold red]LLM Error:[/bold red] {escape(str(e))}")
+            sys.exit(1)
+        except Exception as e:
+            console.print(f"\n[bold red]Unexpected error:[/bold red] {escape(str(e))}")
+            sys.exit(1)
+
+        # Cache newly synthesized suggestion
+        if suggestion and suggestion.command:
+            cache.set(clean_query, suggestion)
 
     cmd = suggestion.command.strip()
     if not cmd:
@@ -186,6 +218,10 @@ def _handle_run_query(query: str):
             exit_code = execute_command_interactive(cmd)
             sys.exit(exit_code)
 
+        elif action in ("s", "simulate", "sim"):
+            sim_report = simulate_command(cmd)
+            render_simulation_report(sim_report)
+
         elif action in ("c", "copy"):
             success = copy_to_clipboard(cmd)
             if success:
@@ -223,7 +259,9 @@ def _handle_run_query(query: str):
             console.print("[dim]Aborted.[/dim]")
             sys.exit(0)
         else:
-            console.print(f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]")
+            console.print(
+                f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [S]imulate, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]"
+            )
 
 
 def _handle_fix(
@@ -387,6 +425,10 @@ def _handle_fix(
             res_code = execute_command_interactive(cmd)
             sys.exit(res_code)
 
+        elif action in ("s", "simulate", "sim"):
+            sim_report = simulate_command(cmd)
+            render_simulation_report(sim_report)
+
         elif action in ("c", "copy"):
             success = copy_to_clipboard(cmd)
             if success:
@@ -424,7 +466,9 @@ def _handle_fix(
             console.print("[dim]Aborted.[/dim]")
             sys.exit(0)
         else:
-            console.print(f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]")
+            console.print(
+                f"[yellow]Unknown action '{escape(action)}'. Options: [E]xecute, [S]imulate, [C]opy, [Ex]plain, [M]odify, [A]bort[/yellow]"
+            )
 
 
 @app.callback(invoke_without_command=True)
@@ -468,6 +512,67 @@ def run_command(
 ):
     """Translate natural language into verified shell command and run interactively."""
     _handle_run_query(" ".join(query).strip())
+
+
+@app.command("save")
+def save_bookmark_command(
+    alias: str = typer.Argument(..., help="Short bookmark alias (e.g. video-compress)"),
+    command: Optional[List[str]] = typer.Argument(None, help="Command to bookmark (defaults to last executed command)"),
+    summary: Optional[str] = typer.Option(None, "--summary", "-s", help="Optional description of the bookmark"),
+):
+    """Bookmark a command for instant recall via 'shx run <alias>' or 'shx <alias>'."""
+    cmd_text = " ".join(command).strip() if command else None
+    if not cmd_text:
+        cmd_text = get_last_history_command()
+        if not cmd_text:
+            console.print("[bold red]No command specified and no prior command found in shx history.[/bold red]")
+            console.print("Usage: [bold green]shx save <alias> \"command\"[/bold green]")
+            raise typer.Exit(1)
+
+    bm = cache.save_bookmark(alias, cmd_text, summary=summary)
+    console.print(f"[bold green]✔ Saved bookmark '{escape(bm.alias)}':[/bold green] [cyan]{escape(bm.command)}[/cyan]")
+    console.print(f"[dim]Run it anytime with: [bold]shx run {escape(bm.alias)}[/bold] (or [bold]shx {escape(bm.alias)}[/bold])[/dim]")
+
+
+@app.command("bookmarks")
+def list_bookmarks_command():
+    """List all saved command bookmarks."""
+    bms = cache.list_bookmarks()
+    if not bms:
+        console.print("[dim]No bookmarks saved yet. Save one with: [bold green]shx save <alias> \"command\"[/bold green][/dim]")
+        return
+
+    table = Table(title="[bold cyan]Saved Command Bookmarks[/bold cyan]", border_style="cyan")
+    table.add_column("Alias", style="bold green", width=20)
+    table.add_column("Command", style="cyan")
+    table.add_column("Uses", justify="center", width=8)
+    table.add_column("Last Used", style="dim", width=20)
+
+    for b in bms:
+        table.add_row(escape(b.alias), escape(b.command), str(b.use_count), escape(b.last_used_at or "-"))
+
+    console.print(table)
+
+
+@app.command("cache")
+def cache_command(
+    clear: bool = typer.Option(False, "--clear", "-c", help="Clear the semantic query cache"),
+    stats: bool = typer.Option(False, "--stats", "-s", help="Show semantic cache performance stats"),
+):
+    """View semantic cache metrics or clear cached queries."""
+    if clear:
+        count = cache.clear()
+        console.print(f"[bold green]✔ Cleared {count} entries from semantic query cache.[/bold green]")
+        return
+
+    st = cache.stats()
+    console.print()
+    console.print("[bold cyan]⚡ Instant Semantic Cache Status (< 5ms Offline Recall)[/bold cyan]")
+    console.print(f"  [bold]Database Path:[/bold] [dim]{escape(st['db_path'])}[/dim]")
+    console.print(f"  [bold]Cached Queries:[/bold] [green]{st['cached_queries']}[/green]")
+    console.print(f"  [bold]Total Cache Hits:[/bold] [green]{st['total_cache_hits']}[/green] (0 tokens used)")
+    console.print(f"  [bold]Saved Bookmarks:[/bold] [cyan]{st['bookmarks_count']}[/cyan]")
+    console.print()
 
 
 @app.command("explain", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
@@ -710,6 +815,9 @@ def main():
         "info",
         "init",
         "setup",
+        "save",
+        "bookmarks",
+        "cache",
         "--help",
         "-h",
         "--version",
