@@ -5,8 +5,9 @@ import os
 import platform
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from datetime import datetime
 
 from shx.core.config import DEFAULT_CONFIG_DIR
@@ -461,6 +462,156 @@ def add_shell_alias(alias_name: str, command: str, shell_name: Optional[str] = N
         return True, msg, rc_path
     except Exception as e:
         return False, f"Could not write alias to {rc_path}: {e}", rc_path
+
+
+@dataclass
+class ShellAliasItem:
+    """Represents a discovered shell alias."""
+
+    name: str
+    command: str
+    date_added: str = ""
+    source: str = "shell_rc"
+
+
+def list_shell_aliases(shell_name: Optional[str] = None) -> List[ShellAliasItem]:
+    """Scan shell rc file, ~/.local/bin, and shx cache to discover all assigned aliases."""
+    import re
+
+    aliases: Dict[str, ShellAliasItem] = {}
+
+    # 1. Parse ~/.zshrc or ~/.bashrc or config.fish
+    rc_path = get_shell_rc_path(shell_name)
+    if rc_path.exists():
+        try:
+            content = rc_path.read_text(encoding="utf-8")
+            pattern = re.compile(
+                r"(?:#\s*Added by shx on\s*([0-9-]+)\s*\n)?\s*alias\s+([a-zA-Z0-9_-]+)(?:=|\s+)['\"]?(.*?)['\"]?\s*(?:\n|$)"
+            )
+            for match in pattern.finditer(content):
+                date_str = match.group(1) or ""
+                name = match.group(2)
+                cmd = match.group(3)
+                cmd = cmd.replace(r"'\''", "'")
+                aliases[name] = ShellAliasItem(
+                    name=name,
+                    command=cmd,
+                    date_added=date_str,
+                    source="shell_rc",
+                )
+        except Exception:
+            pass
+
+    # 2. Check ~/.local/bin for executable wrappers
+    local_bin_override = os.environ.get("SHX_LOCAL_BIN_DIR")
+    local_bin = Path(local_bin_override) if local_bin_override else Path.home() / ".local" / "bin"
+    if local_bin.exists():
+        try:
+            for item in local_bin.iterdir():
+                if item.is_file() and os.access(item, os.X_OK):
+                    name = item.name
+                    if name in ("shx", "pip", "python", "python3"):
+                        continue
+                    try:
+                        first_lines = item.read_text(encoding="utf-8").splitlines()
+                        if first_lines and first_lines[0].startswith("#!/bin/sh"):
+                            for line in first_lines[1:]:
+                                if line.startswith("exec "):
+                                    cmd_part = line[5:].rstrip(' "$@"').strip()
+                                    if name not in aliases:
+                                        aliases[name] = ShellAliasItem(
+                                            name=name,
+                                            command=cmd_part,
+                                            date_added="",
+                                            source="local_bin",
+                                        )
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    # 3. Check shx SQLite bookmarks to enrich commands
+    try:
+        from shx.core.cache import cache
+
+        bms = cache.list_bookmarks()
+        for b in bms:
+            if b.alias not in aliases:
+                aliases[b.alias] = ShellAliasItem(
+                    name=b.alias,
+                    command=b.command,
+                    date_added=(b.created_at or "")[:10],
+                    source="bookmark",
+                )
+            elif not aliases[b.alias].date_added and b.created_at:
+                aliases[b.alias].date_added = b.created_at[:10]
+    except Exception:
+        pass
+
+    return sorted(aliases.values(), key=lambda a: a.name)
+
+
+def remove_shell_alias(alias_name: str, shell_name: Optional[str] = None) -> Tuple[bool, str]:
+    """Remove a shell alias from user's shell rc file, ~/.local/bin, and shx bookmarks."""
+    import re
+
+    clean_name = alias_name.strip().lower()
+    rc_path = get_shell_rc_path(shell_name)
+    removed_any = False
+
+    # 1. Remove from rc file
+    if rc_path.exists():
+        try:
+            content = rc_path.read_text(encoding="utf-8")
+            block_pattern = re.compile(
+                rf"\n?# Added by shx on [0-9-]+\n\s*alias\s+{re.escape(clean_name)}(?:=|\s)[^\n]+\n?",
+                re.MULTILINE,
+            )
+            new_content = block_pattern.sub("\n", content)
+
+            line_pattern = re.compile(
+                rf"^\s*alias\s+{re.escape(clean_name)}(?:=|\s)[^\n]+\n?",
+                re.MULTILINE,
+            )
+            new_content = line_pattern.sub("", new_content)
+
+            if new_content != content:
+                rc_path.write_text(new_content, encoding="utf-8")
+                removed_any = True
+        except Exception:
+            pass
+
+    # 2. Remove executable from ~/.local/bin
+    local_bin_override = os.environ.get("SHX_LOCAL_BIN_DIR")
+    local_bin = Path(local_bin_override) if local_bin_override else Path.home() / ".local" / "bin"
+    bin_file = local_bin / clean_name
+    if bin_file.exists():
+        try:
+            bin_file.unlink()
+            removed_any = True
+        except Exception:
+            pass
+
+    # 3. Remove from shx SQLite bookmarks
+    try:
+        from shx.core.cache import cache
+
+        if cache.delete_bookmark(clean_name):
+            removed_any = True
+    except Exception:
+        pass
+
+    # 4. If shell handoff file is active, unalias in current session too
+    cmd_file = os.environ.get("SHX_CMD_FILE")
+    if cmd_file:
+        try:
+            Path(cmd_file).write_text(f"unalias {clean_name} 2>/dev/null || true", encoding="utf-8")
+        except Exception:
+            pass
+
+    if removed_any:
+        return True, f"Successfully removed alias '{clean_name}'"
+    return False, f"Alias '{clean_name}' was not found in shell configuration or ~/.local/bin"
 
 
 def install_shell_integration(shell_name: Optional[str] = None) -> Tuple[bool, str]:

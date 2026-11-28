@@ -218,3 +218,41 @@ def test_add_shell_alias_fish(tmp_path, monkeypatch):
     assert "alias dclean 'docker system prune'" in content
 
 
+def test_list_and_remove_shell_aliases(tmp_path, monkeypatch):
+    from shx.core.executor import add_shell_alias, list_shell_aliases, remove_shell_alias
+
+    mock_rc = tmp_path / "mock_zshrc"
+    mock_bin = tmp_path / "bin"
+    mock_cache = tmp_path / "cache.sqlite"
+    mock_bin.mkdir()
+    monkeypatch.setenv("SHX_SHELL_RC_PATH", str(mock_rc))
+    monkeypatch.setenv("SHX_LOCAL_BIN_DIR", str(mock_bin))
+    monkeypatch.setenv("SHX_CACHE_PATH", str(mock_cache))
+
+    # Initially empty
+    assert len(list_shell_aliases("zsh")) == 0
+
+    # Add alias
+    success, _, _ = add_shell_alias("my-clean", "docker system prune -af", "zsh")
+    assert success is True
+
+    aliases = list_shell_aliases("zsh")
+    assert len(aliases) == 1
+    assert aliases[0].name == "my-clean"
+    assert aliases[0].command == "docker system prune -af"
+    assert (mock_bin / "my-clean").exists()
+
+    # Remove alias
+    rem_success, rem_msg = remove_shell_alias("my-clean", "zsh")
+    assert rem_success is True
+    assert "Successfully removed" in rem_msg
+    assert not (mock_bin / "my-clean").exists()
+    assert len(list_shell_aliases("zsh")) == 0
+
+    # Removing non-existent alias
+    rem_fail, fail_msg = remove_shell_alias("nonexistent", "zsh")
+    assert rem_fail is False
+    assert "not found" in fail_msg
+
+
+

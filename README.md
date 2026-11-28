@@ -21,9 +21,11 @@
    - Automatically bookmarks your last executed command or saves custom commands directly.
    - Instant zero-latency recall via `shx run <alias>` or `shx <alias>`.
 
-4. **One-Click Native Shell Alias (`[Al]ias` & `shx alias`)**:
+4. **One-Click Native Shell Alias & Library (`[Al]ias`, `shx aliases`, `shx unalias`)**:
    - Save any synthesized command permanently as a native shell alias in `~/.zshrc` or `~/.bashrc`.
    - Run it directly anywhere in your terminal forever without even typing `shx`!
+   - Inspect your entire alias library anytime via `shx aliases` (or `shx alias`).
+   - Remove aliases cleanly with `shx unalias <name>`.
 
 5. **"Blast Radius" Dry-Run Simulator (`[S]imulate`)**:
    - Preview destructive commands before touching anything on disk or in memory.
@@ -258,7 +260,7 @@ shx video-compress
 shx bookmarks
 ```
 
-### 4. One-Click Native Shell Alias (`[Al]ias` & `shx alias`)
+### 4. One-Click Native Shell Alias & Library (`[Al]ias`, `shx alias`, `shx aliases`, `shx unalias`)
 Turn any synthesized command into a permanent native command in your shell without manually opening `~/.zshrc` or `~/.bashrc`:
 
 **Method A: Save directly from the command card**
@@ -282,6 +284,19 @@ Now, in any terminal tab, simply run:
 my-docker-clean
 ```
 It runs directly at your native shell prompt like a built-in terminal utility.
+
+#### Alias Library Viewer & Manager
+If you forget what commands you assigned to which alias, inspect or delete them at any time:
+
+```bash
+# View all assigned shell aliases in a clean Rich table:
+shx aliases
+# (or simply: shx alias)
+
+# Remove an alias when you no longer need it:
+shx unalias my-docker-clean
+# (or: shx alias -d my-docker-clean)
+```
 
 ### 5. "Blast Radius" Dry-Run Simulator (`[S]imulate`)
 When commands involve `rm`, `find -delete`, `pkill`, `git clean`, or `chmod -R`, press **`S`** at the prompt to inspect what will be affected before execution:

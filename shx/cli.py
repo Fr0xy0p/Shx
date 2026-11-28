@@ -34,6 +34,8 @@ from shx.core.executor import (
     get_last_error_context,
     is_shx_command,
     add_shell_alias,
+    list_shell_aliases,
+    remove_shell_alias,
 )
 from shx.llm.client import LLMClient, LLMError, FlagExplanation, CommandSuggestion
 from shx.ui.console import (
@@ -608,12 +610,62 @@ def cache_command(
     console.print()
 
 
+def _display_aliases_table() -> None:
+    """Display all saved shell aliases in a clean Rich table."""
+    aliases = list_shell_aliases()
+    if not aliases:
+        console.print("[dim]No shx aliases found.[/dim]")
+        console.print("Create one with: [bold green]shx alias <name> \"command\"[/bold green] or press [bold cyan][Al]ias[/bold cyan] in the command card.\n")
+        return
+
+    table = Table(title="[bold cyan]Shell Alias Library[/bold cyan]", border_style="cyan", show_lines=True)
+    table.add_column("Alias", style="bold cyan", no_wrap=True)
+    table.add_column("Target Command", style="green")
+    table.add_column("Date Added", style="dim", no_wrap=True)
+    table.add_column("Status / Source", style="magenta")
+
+    for item in aliases:
+        if item.source == "shell_rc":
+            source_label = "shell rc (~/.zshrc / ~/.bashrc)"
+        elif item.source == "local_bin":
+            source_label = "~/.local/bin"
+        else:
+            source_label = "bookmark"
+        table.add_row(
+            escape(item.name),
+            escape(item.command),
+            escape(item.date_added or "-"),
+            f"[bold green]Active[/bold green] ({source_label})",
+        )
+
+    console.print(table)
+    console.print(
+        f"\n[dim]Total: {len(aliases)} alias(es). Run directly by typing [bold cyan]<alias>[/bold cyan] in your shell, "
+        f"or remove with [bold red]shx unalias <name>[/bold red][/dim]\n"
+    )
+
+
 @app.command("alias")
 def make_alias_command(
-    name: str = typer.Argument(..., help="Name of the shell alias to create (e.g. my-docker-clean)"),
+    name: Optional[str] = typer.Argument(None, help="Name of the shell alias to create (omit to view alias library)"),
     command: Optional[List[str]] = typer.Argument(None, help="Command to alias (defaults to last executed command)"),
+    list_all: bool = typer.Option(False, "--list", "-l", help="List all saved shell aliases in the library"),
+    delete: Optional[str] = typer.Option(None, "--delete", "-d", "--remove", help="Delete a saved alias by name"),
 ):
-    """Permanently add a shell alias to ~/.zshrc or ~/.bashrc."""
+    """View alias library, or create/delete permanent shell aliases."""
+    if delete:
+        success, msg = remove_shell_alias(delete)
+        if success:
+            console.print(f"[bold green]✔ {msg}[/bold green]")
+        else:
+            console.print(f"[bold red]Error: {msg}[/bold red]")
+            raise typer.Exit(1)
+        return
+
+    if list_all or name is None:
+        _display_aliases_table()
+        return
+
     cmd_text = " ".join(command).strip() if command else None
     if not cmd_text:
         cmd_text = get_last_history_command()
@@ -630,6 +682,25 @@ def make_alias_command(
             f"   [bold green]source {rc_path}[/bold green]\n"
             f"   (In any new terminal tab, [bold cyan]{escape(name)}[/bold cyan] works automatically!)\n"
         )
+    else:
+        console.print(f"[bold red]Error: {msg}[/bold red]")
+        raise typer.Exit(1)
+
+
+@app.command("aliases")
+def list_aliases_command():
+    """List all saved shell aliases in the alias library."""
+    _display_aliases_table()
+
+
+@app.command("unalias")
+def unalias_command(
+    name: str = typer.Argument(..., help="Name of the alias to remove"),
+):
+    """Remove a shell alias permanently from ~/.zshrc, ~/.bashrc, and ~/.local/bin."""
+    success, msg = remove_shell_alias(name)
+    if success:
+        console.print(f"[bold green]✔ {msg}[/bold green]")
     else:
         console.print(f"[bold red]Error: {msg}[/bold red]")
         raise typer.Exit(1)
@@ -879,6 +950,8 @@ def main():
         "bookmarks",
         "cache",
         "alias",
+        "aliases",
+        "unalias",
         "--help",
         "-h",
         "--version",

@@ -323,4 +323,47 @@ def test_cli_run_alias_prompt_action(tmp_path, monkeypatch):
     assert "alias dclean='docker system prune -af --volumes'" in mock_rc.read_text(encoding="utf-8")
 
 
+def test_cli_aliases_and_unalias_commands(tmp_path, monkeypatch):
+    mock_rc = tmp_path / ".zshrc"
+    mock_bin = tmp_path / "bin"
+    mock_cache = tmp_path / "cache.sqlite"
+    mock_bin.mkdir()
+    monkeypatch.setenv("SHX_SHELL_RC_PATH", str(mock_rc))
+    monkeypatch.setenv("SHX_LOCAL_BIN_DIR", str(mock_bin))
+    monkeypatch.setenv("SHX_CACHE_PATH", str(mock_cache))
+
+    # Empty list
+    res_empty = runner.invoke(app, ["aliases"])
+    assert res_empty.exit_code == 0
+    assert "No shx aliases found" in res_empty.stdout
+
+    # Create alias
+    res_create = runner.invoke(app, ["alias", "my-dclean", "docker system prune"])
+    assert res_create.exit_code == 0
+    assert "Permanently added alias 'my-dclean'" in res_create.stdout
+
+    # View via `shx aliases`
+    res_list = runner.invoke(app, ["aliases"])
+    assert res_list.exit_code == 0
+    assert "Shell Alias Library" in res_list.stdout
+    assert "my-dclean" in res_list.stdout
+    assert "docker system prune" in res_list.stdout
+
+    # View via `shx alias` (no arguments)
+    res_alias_noarg = runner.invoke(app, ["alias"])
+    assert res_alias_noarg.exit_code == 0
+    assert "Shell Alias Library" in res_alias_noarg.stdout
+    assert "my-dclean" in res_alias_noarg.stdout
+
+    # Delete alias via `shx unalias`
+    res_unalias = runner.invoke(app, ["unalias", "my-dclean"])
+    assert res_unalias.exit_code == 0
+    assert "Successfully removed alias 'my-dclean'" in res_unalias.stdout
+
+    # View again - should be empty
+    res_after = runner.invoke(app, ["aliases"])
+    assert "No shx aliases found" in res_after.stdout
+
+
+
 
